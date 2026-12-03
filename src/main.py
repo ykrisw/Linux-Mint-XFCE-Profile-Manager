@@ -22,11 +22,25 @@ class Window(Gtk.Window):
         self.draft = {}
         self.selected = None
         self.switches = []
+        self.last_units = None
+        self.refresh_source = None
         self.tray = None
         self.system_theme = Gtk.Settings.get_default().get_property("gtk-theme-name")
         self.connect("delete-event", self.on_close)
         self.build()
         self.update_tray()
+        self.refresh_source = GLib.timeout_add_seconds(10, self.auto_refresh)
+        self.connect("destroy", self.stop_refresh)
+
+    def stop_refresh(self, *args):
+        if self.refresh_source is not None:
+            GLib.source_remove(self.refresh_source)
+            self.refresh_source = None
+
+    def auto_refresh(self):
+        if self.get_visible():
+            self.refresh(automatic=True)
+        return True
 
     def t(self, pl, en):
         return en if self.lang == "en" else pl
@@ -41,6 +55,7 @@ class Window(Gtk.Window):
         self.add(tabs)
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         tabs.append_page(page, Gtk.Label(label=self.t("Profile", "Profiles")))
+        page.pack_start(Gtk.Label(label=self.t("Aktywny profil: brak — tryb testowy","Active profile: none — preview mode")), False, False, 0)
         self.profiles = Gtk.ComboBoxText()
         self.profiles.append("", self.t("Nowy profil", "New profile"))
         for name in sorted(self.data["profiles"]):
@@ -68,7 +83,7 @@ class Window(Gtk.Window):
         page.pack_start(self.status, False, False, 0)
         actions = Gtk.Box(spacing=8)
         page.pack_start(actions, False, False, 0)
-        for label, callback in ((self.t("Odśwież","Refresh"),self.refresh),(self.t("Zapisz","Save"),self.save_profile)):
+        for label, callback in ((self.t("Usuń","Delete"),self.delete_profile),(self.t("Zapisz","Save"),self.save_profile)):
             b = Gtk.Button(label=label)
             b.connect("clicked", callback)
             actions.pack_start(b, True, True, 0)
@@ -155,6 +170,14 @@ class Window(Gtk.Window):
             if self.tray is None:
                 self.tray = Indicator.Indicator.new("linux-mint-xfce-profile-manager", "preferences-system", Indicator.IndicatorCategory.APPLICATION_STATUS)
             menu = Gtk.Menu()
+            heading = Gtk.MenuItem(label=self.t("Profile — aktywacja zablokowana","Profiles — activation locked"))
+            heading.set_sensitive(False)
+            menu.append(heading)
+            for name in sorted(self.data["profiles"]):
+                item = Gtk.MenuItem(label=name)
+                item.set_sensitive(False)
+                menu.append(item)
+            menu.append(Gtk.SeparatorMenuItem())
             for label, callback in ((self.t("Otwórz program","Open application"), self.show_window), (self.t("Zakończ","Quit"), self.quit_app)):
                 item = Gtk.MenuItem(label=label)
                 item.connect("activate", callback)
@@ -170,6 +193,7 @@ class Window(Gtk.Window):
         self.show_all()
         self.deiconify()
         self.present()
+        self.refresh()
 
     def on_close(self, *args):
         if self.tray is not None and self.data.get("tray", False):
@@ -198,14 +222,20 @@ class Window(Gtk.Window):
             self.power.set_active(-1)
         self.refresh()
 
-    def refresh(self,*args):
-        for child in self.services.get_children():
-            self.services.remove(child)
+    def refresh(self,*args,automatic=False):
         try:
             units = discovery.discover()
         except Exception as exc:
+            self.last_units = None
+            for child in self.services.get_children():
+                self.services.remove(child)
             self.status.set_text(self.t("Błąd odczytu: ","Discovery error: ")+str(exc))
             return
+        if automatic and units == self.last_units:
+            return
+        self.last_units = units
+        for child in self.services.get_children():
+            self.services.remove(child)
         for unit,state in units.items():
             row = Gtk.Box(spacing=10)
             label = Gtk.Label(label=discovery.CANDIDATES[unit][self.lang=="en"])
@@ -225,6 +255,20 @@ class Window(Gtk.Window):
         self.services.show_all()
         self.status.set_text(self.t("Tryb testowy: zapis nie zmienia systemu.","Preview: saving does not change system settings."))
 
+    def delete_profile(self,*args):
+        if not self.selected:
+            return
+        dialog = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.YES_NO, text=self.t("Usunąć profil?","Delete profile?"))
+        dialog.format_secondary_text(self.selected)
+        answer = dialog.run()
+        dialog.destroy()
+        if answer != Gtk.ResponseType.YES:
+            return
+        del self.data["profiles"][self.selected]
+        storage.save(self.data)
+        self.build()
+        self.update_tray()
+
     def save_profile(self,*args):
         name = self.name.get_text().strip()
         if not self.power.get_active_id():
@@ -239,6 +283,7 @@ class Window(Gtk.Window):
         storage.save(self.data)
         self.build()
         self.profiles.set_active_id(name)
+        self.update_tray()
 
 if __name__ == "__main__":
     window = Window()
