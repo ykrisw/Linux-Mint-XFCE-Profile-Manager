@@ -9,11 +9,12 @@ from power_backend import PowerBackend
 from discovery import power_profiles
 from input_safety import InputSafetyError, confirm_alternatives, devices_from_udev, require_alternatives
 from transaction import Change, apply
+from usb_policy import USB, UsbInputSafetyError, UsbPolicy, require_usb_alternatives
 CUPS = "cups.service"
 BROWSED = "cups-browsed.service"
 AVAHI = "avahi-daemon.service"
 GROUP = (CUPS, "cups.socket", "cups.path")
-SPECIAL = frozenset({'wifi-radio','bluetooth-radio','lan-connection'})
+SPECIAL = frozenset({'wifi-radio','bluetooth-radio','lan-connection',USB})
 DEVICE_BACKED = frozenset({"iio-sensor-proxy.service", "ipp-usb.service", "usbmuxd.service"})
 STOP_RELATIONSHIPS = ("RequiredBy", "WantedBy", "BoundBy", "ConsistsOf", "TriggeredBy", "PropagatesStopTo")
 # Catalog keys are fixed; templates and arbitrary units are never accepted.
@@ -146,10 +147,14 @@ def require_start_conditions(unit):
         raise RuntimeError(message) from exc
 
 class ServiceBackend(PowerBackend):
-    def __init__(self):
+    def __init__(self, on_input_check=None):
+        self.on_input_check = on_input_check or (lambda _transport: None)
         self.lan = None
         self.stop_targets = frozenset()
         self.input_confirmation = None
+        self.usb = UsbPolicy()
+        self.usb_confirmation = None
+        self.usb_blocked_transports = {"usb"}
 
     def apply_changes(self, changes):
         previous_targets = self.stop_targets
@@ -159,16 +164,42 @@ class ServiceBackend(PowerBackend):
             for unit in members(change.key)
         )
         try:
+            off = {change.key for change in changes if change.value == "inactive"}
+            if USB in off and self.usb.read() == "active":
+                if "bluetooth-radio" in off:
+                    self.usb_blocked_transports = {"usb", "bluetooth"}
+                devices = self.usb_input_devices()
+                candidates = require_usb_alternatives(devices, self.usb_blocked_transports)
+                try:
+                    transport = "usb-and-bluetooth" if "bluetooth" in self.usb_blocked_transports else "usb"
+                    self.usb_confirmation = confirm_alternatives(
+                        devices, candidates, blocked=self.usb_blocked_transports,
+                        ready=lambda: self.on_input_check(transport),
+                    )
+                except InputSafetyError as exc:
+                    raise UsbInputSafetyError(exc.roles) from exc
             if any(change.key == "bluetooth-radio" and change.value == "inactive" for change in changes):
                 if self.read("bluetooth-radio") == "active":
                     devices = self.input_devices()
                     candidates = require_alternatives(devices)
-                    if any(device.bus in {"bluetooth", "unknown"} for device in devices):
-                        self.input_confirmation = confirm_alternatives(devices, candidates)
+                    if "bluetooth" in self.usb_blocked_transports and self.usb_confirmation is not None:
+                        self.input_confirmation = self.usb_confirmation
+                    elif any(device.bus in {"bluetooth", "unknown"} for device in devices):
+                        self.input_confirmation = confirm_alternatives(
+                            devices, candidates, ready=lambda: self.on_input_check("bluetooth"),
+                        )
             return apply(changes, self)
         finally:
             self.stop_targets = previous_targets
             self.input_confirmation = None
+            self.usb_confirmation = None
+            self.usb_blocked_transports = {"usb"}
+
+    def usb_input_devices(self):
+        try:
+            return self.input_devices()
+        except InputSafetyError as exc:
+            raise UsbInputSafetyError(exc.roles) from exc
 
     def input_devices(self):
         try:
@@ -185,6 +216,8 @@ class ServiceBackend(PowerBackend):
             return super().read(key)
         if key not in PILOT:
             raise ValueError("Unsupported service")
+        if key == USB:
+            return self.usb.read()
         if key in SPECIAL: return radio_read(key, self.lan_target() if key=="lan-connection" else None)
         states = {read_unit(unit).get("ActiveState") for unit in members(key)}
         if states.intersection({"activating", "deactivating", "reloading", "refreshing"}):
@@ -204,6 +237,8 @@ class ServiceBackend(PowerBackend):
                 sleep(0.2)
 
     def unavailable_reason(self, key, desired):
+        if key == USB:
+            return None if self.usb.available() else "usb-not-supported"
         # A connectivity failure must remain visible to the caller.
         if key in SPECIAL:
             return None
@@ -229,6 +264,12 @@ class ServiceBackend(PowerBackend):
     def validate(self, key, value, planned=None):
         if key not in PILOT or value not in ("active", "inactive"):
             raise ValueError("Unsupported service operation")
+        if key == USB:
+            bluetooth_off = (planned or {}).get("bluetooth-radio") == "inactive"
+            if value == "inactive" and (bluetooth_off or self.usb.read() == "active"):
+                blocked = {"usb", "bluetooth"} if bluetooth_off else {"usb"}
+                require_usb_alternatives(self.usb_input_devices(), blocked)
+            return
         if key in SPECIAL:
             state = self.read(key)
             if key == "bluetooth-radio" and value == "inactive" and state != value:
@@ -327,6 +368,11 @@ class ServiceBackend(PowerBackend):
             devices = self.input_devices()
             if any(device.bus in {"bluetooth", "unknown"} for device in devices):
                 require_alternatives(devices, verified=self.input_confirmation or {})
+        if key == USB:
+            if value == "active":
+                return self.usb.enable()
+            require_usb_alternatives(self.usb_input_devices(), self.usb_blocked_transports, self.usb_confirmation or {})
+            return self.usb.disable()
         if key in SPECIAL: return radio_write(key,value,self.lan_target() if key=="lan-connection" else None)
         if key == AVAHI and value == "inactive":
             return self.stop_avahi()
@@ -384,15 +430,18 @@ def prepare_activation(profile, backend, *, skip_unavailable=False):
             ready=next((k for k in pending if not dependencies[k].intersection(pending)),None)
             if ready is None: raise RuntimeError('Cyclic service dependencies')
             order.append(ready); pending.remove(ready)
-    order += [k for k in desired if k in SPECIAL and desired[k]=="active"]
+    order += [k for k in desired if k in SPECIAL and k != USB and desired[k]=="active"]
     changes = [Change(key, desired[key]) for key in order]
     for change in changes:
         backend.validate(change.key, change.value, planned)
     changes.append(Change("power", profile["power"]))
     for key in desired:
-        if key in SPECIAL and desired[key]=="inactive":
+        if key in SPECIAL and key != USB and desired[key]=="inactive":
             backend.validate(key, desired[key], planned)
             changes.append(Change(key, desired[key]))
+    if USB in desired:
+        backend.validate(USB, desired[USB], planned)
+        changes.append(Change(USB, desired[USB]))
     return ProfilePlan(changes, skipped)
 
 def plan(profile, backend):
@@ -409,6 +458,10 @@ def available_services():
     backend = ServiceBackend()
     for key in CANDIDATES:
         try:
+            if key == USB and not backend.usb.available():
+                if backend.usb.controllers():
+                    result[key] = "unsupported"
+                continue
             if key in SPECIAL:
                 state = backend.read(key)
             else:

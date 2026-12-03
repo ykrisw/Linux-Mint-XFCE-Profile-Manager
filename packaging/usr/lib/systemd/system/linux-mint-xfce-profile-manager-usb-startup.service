@@ -2,9 +2,10 @@
 Description=Restore profile-managed USB ports for input at startup
 After=systemd-udev-trigger.service
 Before=display-manager.service
-ConditionPathExists=/var/lib/linux-mint-xfce-profile-manager/usb-disabled-ports.json
+ConditionPathExists=|/var/lib/linux-mint-xfce-profile-manager/usb-disabled-ports.json
+ConditionPathExists=|/var/lib/linux-mint-xfce-profile-manager/usb-policy.json
 
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 -EsB /usr/lib/linux-mint-xfce-profile-manager/usb_startup.py
-TimeoutStartSec=15s
+TimeoutStartSec=30s

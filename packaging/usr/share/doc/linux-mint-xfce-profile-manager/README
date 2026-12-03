@@ -29,3 +29,8 @@ Preview 15: optionally protect profile activation in the window and system
 tray with a profile password. Turning off protection requires the same
 password. The verifier is salted and stored in the current user's
 configuration. System administrator authorization is still required.
+
+Preview 16 adds a profile switch for new USB connections. Turning it off
+does not disconnect existing devices. Turning it on allows new connections
+again. Reconnect a device that was plugged in while connections were blocked.
+USB is automatically restored if it is needed for essential input.

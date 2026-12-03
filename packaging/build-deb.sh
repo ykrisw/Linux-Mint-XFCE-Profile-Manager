@@ -21,6 +21,7 @@ install -m 644 "$root/src/"*.py "$lib/"
 find "$stage" -type d -exec chmod 755 {} +
 chmod 755 "$stage/usr/bin/$name"
 find "$stage/DEBIAN" "$stage/usr/share" -type f -exec chmod 644 {} +
+chmod 755 "$stage/DEBIAN/postinst" "$stage/DEBIAN/prerm"
 
 # Set the archive and member timestamps from this source revision.
 if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then

@@ -9,7 +9,7 @@ From a clean checkout of the desired commit, build the DEB and run the
 automated tests from the repository root:
 
 ```sh
-./packaging/build-deb.sh /tmp/Linux-Mint-XFCE-Profile-Manager_0.1.0-preview15_all.deb
+./packaging/build-deb.sh /tmp/Linux-Mint-XFCE-Profile-Manager_0.1.0-preview16_all.deb
 python3 -B -m unittest discover -s tests
 ```
 
@@ -37,6 +37,14 @@ the journal. If detection of built-in input fails, the service attempts recovery
 A built-in keyboard and a built-in touchpad or touchscreen must be detected
 on each seat for recovery to be skipped.
 
-The current profile editor does not create USB blocks or write this file.
+The profile editor stores its controller-based policy separately in `usb-policy.json`.
 Startup recovery does not replace the live input confirmation used before
 disabling Bluetooth, and USB power switching depends on the hardware.
+
+Preview 16 profiles can request blocking new USB connections through the
+kernel's per-controller authorization default. Connected devices remain
+authorized until unplugged, including mounted storage. The profile manager
+does not change a controller that was already blocking connections. The boot
+service reapplies the policy only when it detects built-in input. The safety
+timer restores access when the necessary input disappears during use. Both
+services use the same activation lock as the privileged profile helper.

@@ -1,0 +1,7 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+    deb-systemd-invoke start linux-mint-xfce-profile-manager-usb-safety.timer >/dev/null || true
+fi

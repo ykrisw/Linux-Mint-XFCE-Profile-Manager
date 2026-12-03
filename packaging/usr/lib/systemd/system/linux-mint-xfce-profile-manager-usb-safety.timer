@@ -1,0 +1,7 @@
+[Unit]
+Description=Check input availability while USB connection policy is active
+
+[Timer]
+OnActiveSec=5s
+OnUnitInactiveSec=5s
+AccuracySec=1s

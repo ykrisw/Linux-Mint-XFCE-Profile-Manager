@@ -3,6 +3,7 @@ import copy
 import json
 import subprocess
 import re
+from threading import Thread
 from pathlib import Path
 import gi
 gi.require_version('Gtk','3.0')
@@ -13,8 +14,9 @@ try:
 except (ImportError, ValueError):
     Indicator = None
 import discovery, profile_password, storage, service_backend
-from input_safety import InputSafetyError
+from input_safety import INPUT_CHECK_PREFIX, InputSafetyError
 from power_backend import PowerBackend
+from usb_policy import USB, UsbInputSafetyError
 
 class Window(Gtk.ApplicationWindow):
     def __init__(self, app):
@@ -107,7 +109,7 @@ class Window(Gtk.ApplicationWindow):
         password_toggle.set_active(profile_password.KEY in self.data)
         self.password_toggle_handler = password_toggle.connect('toggled', self.set_password_protection)
         prefs.pack_start(password_toggle, False, False, 0)
-        about=Gtk.Label(label='Linux Mint XFCE Profile Manager\n'+self.t('Autor','Author')+': Krzysztof Wojciechowski\nMIT\n0.1.0 preview 15'); tabs.append_page(about,Gtk.Label(label=self.t('O programie','About')))
+        about=Gtk.Label(label='Linux Mint XFCE Profile Manager\n'+self.t('Autor','Author')+': Krzysztof Wojciechowski\nMIT\n0.1.0 preview 16'); tabs.append_page(about,Gtk.Label(label=self.t('O programie','About')))
         self.profiles.set_active(0); self.loading=False; self.load_profile(''); self.show_all(); self.update_dirty(); self.update_active_label()
     def autostart_path(self): return storage.PATH.parent.parent/'autostart/linux-mint-xfce-profile-manager.desktop'
     def set_autostart(self,w):
@@ -255,8 +257,13 @@ class Window(Gtk.ApplicationWindow):
         for unit,state in units.items():
             row=Gtk.Box(spacing=10); label=Gtk.Label(label=discovery.CANDIDATES[unit][self.lang=='en'],xalign=0); row.pack_start(label,True,True,0)
             status=Gtk.Label(); color='#27843d' if state=='active' else '#c33a3a' if state=='inactive' else '#777777'
-            text={'active':self.t('Aktywna','Active'),'inactive':self.t('Nieaktywna','Inactive'),'not-installed':self.t('Brak instalacji','Not installed'),'masked':self.t('Zablokowana','Masked'),'unknown':self.t('Nieznany','Unknown')}.get(state,state)
+            text={'active':self.t('Aktywna','Active'),'inactive':self.t('Nieaktywna','Inactive'),'not-installed':self.t('Brak instalacji','Not installed'),'masked':self.t('Zablokowana','Masked'),'unsupported':self.t('Niedostępne','Unavailable'),'unknown':self.t('Nieznany','Unknown')}.get(state,state)
             label.set_tooltip_text(unit+' — '+discovery.CANDIDATES[unit][self.lang=='en'])
+            if unit == USB:
+                text = {
+                    'active': self.t('Dozwolone', 'Allowed'),
+                    'inactive': self.t('Zablokowane', 'Blocked'),
+                }.get(state, text)
             if unit not in service_backend.PILOT and state in ('active','inactive'): text += self.t(' · odczyt',' · read-only')
             status.set_markup('<span foreground="'+color+'">'+GLib.markup_escape_text(text)+'</span>'); row.pack_start(status,False,False,0)
             switch=Gtk.Switch()
@@ -286,6 +293,7 @@ class Window(Gtk.ApplicationWindow):
             'not-installed': self.t('brak instalacji', 'not installed'),
             'no-device': self.t('brak obsługiwanego urządzenia', 'no supported device detected'),
             'start-conditions': self.t('niespełnione warunki startu', 'start conditions unmet'),
+            'usb-not-supported': self.t('brak dostępnego sterownika USB', 'no manageable USB controller'),
         }
         return '\n'.join(
             f"{discovery.CANDIDATES[key][self.lang=='en']} ({reasons[reason]})"
@@ -307,6 +315,82 @@ class Window(Gtk.ApplicationWindow):
         )
         paragraphs = [reason, ' '.join(parts), ending]
         return '\n\n'.join(paragraph for paragraph in paragraphs if paragraph)
+    def usb_input_warning(self, roles, restored=True):
+        labels = {
+            'keyboard': self.t('klawiatury', 'a keyboard'),
+            'pointer': self.t('myszy, gładzika ani ekranu dotykowego', 'a mouse, touchpad or touchscreen'),
+        }
+        missing = self.t(' lub ', ' or ').join(labels[role] for role in roles)
+        reason = self.t('Bez USB nie udało się potwierdzić dostępności {missing}.',
+                        'Without USB, the application could not confirm access to {missing}.').format(missing=missing)
+        ending = self.t('Profil nie został zastosowany oraz USB pozostało dostępne.',
+                        'The profile was not applied and USB remained available.') if restored else self.t(
+            'Nie udało się potwierdzić przywrócenia wszystkich ustawień.',
+            'The application could not verify that all settings were restored.',
+        )
+        return reason + '\n\n' + ending
+
+    def run_activation_with_input_notice(self, command):
+        dialog = Gtk.Dialog(
+            title=self.t('Aktywowanie profilu', 'Applying profile'),
+            transient_for=self, modal=True, destroy_with_parent=True,
+        )
+        dialog.connect('delete-event', lambda *_: True)
+        content = dialog.get_content_area()
+        content.set_border_width(18)
+        content.set_spacing(8)
+        text = Gtk.Label(label=self.t('Oczekiwanie na autoryzację systemu…', 'Waiting for system authorization…'),
+                         xalign=0, wrap=True, max_width_chars=56)
+        content.pack_start(text, False, False, 0)
+        result = []
+
+        def input_ready(transport):
+            how = {
+                'usb': self.t('bez USB', 'without USB'),
+                'bluetooth': self.t('bez Bluetooth', 'without Bluetooth'),
+                'usb-and-bluetooth': self.t('bez USB i Bluetooth', 'without USB or Bluetooth'),
+            }[transport]
+            text.set_text(self.t(
+                'Teraz naciśnij klawisz i porusz myszą albo użyj gładzika lub ekranu dotykowego {how}. Masz 12 sekund.',
+                'Now press a key and move a mouse or use a touchpad or touchscreen {how}. You have 12 seconds.',
+            ).format(how=how))
+            dialog.present()
+            return False
+
+        def finish(outcome):
+            result.append(outcome)
+            dialog.response(Gtk.ResponseType.OK)
+            return False
+
+        def activate_in_background():
+            try:
+                with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+                    errors = []
+                    for line in process.stderr:
+                        if line.startswith(INPUT_CHECK_PREFIX):
+                            transport = line.removeprefix(INPUT_CHECK_PREFIX).strip()
+                            if transport in {'usb', 'bluetooth', 'usb-and-bluetooth'}:
+                                GLib.idle_add(input_ready, transport)
+                                continue
+                        errors.append(line)
+                    stdout = process.stdout.read()
+                    outcome = subprocess.CompletedProcess(command, process.wait(), stdout, ''.join(errors))
+            except Exception as exc:
+                outcome = exc
+            GLib.idle_add(finish, outcome)
+
+        dialog.show_all()
+        Thread(target=activate_in_background, daemon=True).start()
+        try:
+            while not result:
+                dialog.run()
+            outcome = result[0]
+        finally:
+            dialog.destroy()
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
     def activate(self,name):
         if not self.can_activate(name): return
         p=self.data['profiles'][name]
@@ -317,30 +401,39 @@ class Window(Gtk.ApplicationWindow):
                 return
             # Catch unavailable settings before requesting administrator authorization.
             backend = service_backend.ServiceBackend()
-            service_backend.prepare_activation(p, backend, skip_unavailable=True)
+            plan = service_backend.prepare_activation(p, backend, skip_unavailable=True)
+            input_notice = False
             if p['services']:
                 details = self.t('Zmiany mogą przerwać drukowanie, połączenia sieciowe i dostęp do urządzeń.',
                                  'Changes may interrupt printing, network connections and device access.')
                 if p['services'].get('lan-connection') is False or p['services'].get('wifi-radio') is False:
                     details += '\n\n' + self.t('Jeśli ten komputer zapewnia internet innym urządzeniom, sprawdź, czy mogą korzystać z innego połączenia.',
                                                 'If this computer provides internet access to other devices, check that they have another connection.')
-                if p['services'].get('bluetooth-radio') is False and backend.read('bluetooth-radio') == 'active':
-                    if any(device.bus in {'bluetooth', 'unknown'} for device in backend.input_devices()):
-                        details += '\n\n' + self.t('Po podaniu hasła administratora naciśnij klawisz i porusz myszą lub dotknij ekranu, używając urządzeń bez Bluetooth. Masz na to 12 sekund.',
-                                                    'After entering the administrator password, press a key and move the pointer or touch the screen using devices that do not use Bluetooth. You have 12 seconds.')
+                usb_off = p['services'].get(USB) is False and USB not in plan.skipped and backend.read(USB) == 'active'
+                if usb_off:
+                    input_notice = True
+                    details += '\n\n' + self.t(
+                        'USB zablokuje nowe połączenia. Podłączone dyski i inne urządzenia będą działać do odpięcia.',
+                        'USB will block new connections. Connected drives and other devices will keep working until unplugged.',
+                    )
+                if not usb_off and p['services'].get('bluetooth-radio') is False and backend.read('bluetooth-radio') == 'active':
+                    input_notice = any(device.bus in {'bluetooth', 'unknown'} for device in backend.input_devices())
                 if not self.confirm(self.t('Zastosować profil?', 'Apply profile?'), details):
                     return
             request = json.dumps({'power': p['power'], 'services': p['services'], 'skip_unavailable': True})
-            result = subprocess.run(
-                ['/usr/bin/pkexec', '/usr/lib/linux-mint-xfce-profile-manager/activate-helper', request],
-                capture_output=True, text=True,
-            )
+            command = ['/usr/bin/pkexec', '/usr/lib/linux-mint-xfce-profile-manager/activate-helper', request]
+            if input_notice:
+                result = self.run_activation_with_input_notice(command)
+            else:
+                result = subprocess.run(command, capture_output=True, text=True)
             if result.returncode:
                 error = result.stderr.strip()
                 try:
                     report = json.loads(error)
                 except ValueError:
                     report = None
+                if isinstance(report, dict) and report.get('error') == 'usb-input-safety':
+                    raise UsbInputSafetyError(report['roles'], restored=report['restored'])
                 if isinstance(report, dict) and report.get('error') == 'input-safety':
                     raise InputSafetyError(report['roles'], restored=report['restored'])
                 raise RuntimeError(error or self.t('Anulowano autoryzację lub aktywacja nie powiodła się.','Authorization cancelled or activation failed.'))
@@ -353,6 +446,12 @@ class Window(Gtk.ApplicationWindow):
             else:
                 new.pop('last_skipped_services', None)
             saved = self.commit_data(new)
+        except UsbInputSafetyError as exc:
+            self.show_window()
+            self.message(self.t('USB pozostaje włączone', 'USB stays on'),
+                         self.usb_input_warning(exc.roles, exc.restored), Gtk.MessageType.WARNING)
+            self.update_active_label()
+            return
         except InputSafetyError as exc:
             self.show_window()
             self.message(self.t('Bluetooth pozostaje włączony', 'Bluetooth stays on'),
@@ -380,6 +479,9 @@ class Window(Gtk.ApplicationWindow):
             if activation.skipped:
                 detail += '\n\n' + self.t('Do pominięcia:', 'Will be skipped:') + '\n' + self.skipped_details(activation.skipped)
             title = self.t('Wstępna kontrola zakończona','Preliminary check complete')
+        except UsbInputSafetyError as exc:
+            title = self.t('Nie można wyłączyć USB', 'USB cannot be turned off')
+            detail = self.usb_input_warning(exc.roles)
         except InputSafetyError as exc:
             title = self.t('Nie można wyłączyć Bluetooth', 'Bluetooth cannot be turned off')
             detail = self.input_warning(exc.roles)

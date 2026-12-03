@@ -86,6 +86,27 @@ class InputSafetyTests(unittest.TestCase):
             verified = confirm_alternatives([keyboard, touch], [keyboard, touch], timeout=0.2)
         self.assertEqual(verified, {keyboard: {"keyboard"}, touch: {"pointer"}})
 
+    def test_ready_notice_is_sent_with_input_devices_open(self):
+        keyboard = device(0, "usb", "keyboard")
+        touch = device(1, "internal", "pointer")
+        kread, kwrite = os.pipe()
+        tread, twrite = os.pipe()
+        notices = []
+
+        def ready():
+            notices.append("ready")
+            os.write(kwrite, INPUT_EVENT.pack(0, 0, 1, 28, 1))
+            os.write(twrite, INPUT_EVENT.pack(0, 0, 1, 0x14A, 1))
+
+        try:
+            with patch("input_safety.os.open", side_effect=[kread, tread]):
+                verified = confirm_alternatives([keyboard, touch], [keyboard, touch], timeout=0.2, ready=ready)
+        finally:
+            os.close(kwrite)
+            os.close(twrite)
+        self.assertEqual(notices, ["ready"])
+        self.assertEqual(verified, {keyboard: {"keyboard"}, touch: {"pointer"}})
+
     def test_plan_refuses_to_cut_the_only_keyboard_connection(self):
         backend = ServiceBackend()
         devices = [device(0, "bluetooth", "keyboard"), device(1, "usb", "pointer")]

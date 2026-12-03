@@ -54,7 +54,7 @@ class ActivationTests(unittest.TestCase):
             patch("os.open", return_value=9) as opened,
             patch("os.close") as closed,
             patch("fcntl.flock", side_effect=lock_error) as locked,
-            patch("service_backend.activate", side_effect=lambda request, **options: activate(request, backend, **options)),
+            patch("service_backend.activate", side_effect=lambda request, *_args, **options: activate(request, backend, **options)),
             patch("service_backend.power_profiles", return_value=["balanced", "performance"]),
         ):
             self.opened, self.closed, self.locked = opened, closed, locked

@@ -1,0 +1,9 @@
+[Unit]
+Description=Check that USB connection blocking leaves usable input
+After=linux-mint-xfce-profile-manager-usb-startup.service
+ConditionPathExists=/var/lib/linux-mint-xfce-profile-manager/usb-policy.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -EsB /usr/lib/linux-mint-xfce-profile-manager/usb_startup.py --check
+TimeoutStartSec=30s

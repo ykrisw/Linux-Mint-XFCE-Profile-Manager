@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = remove ]; then
+    if [ -d /run/systemd/system ]; then
+        deb-systemd-invoke stop linux-mint-xfce-profile-manager-usb-safety.timer \
+            linux-mint-xfce-profile-manager-usb-safety.service >/dev/null || true
+    fi
+    /usr/bin/python3 -EsB /usr/lib/linux-mint-xfce-profile-manager/usb_startup.py --release
+fi

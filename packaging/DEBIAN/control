@@ -1,10 +1,10 @@
 Package: linux-mint-xfce-profile-manager
-Version: 0.1.0~preview15
+Version: 0.1.0~preview16
 Architecture: all
 Maintainer: Krzysztof Wojciechowski
 Section: utils
 Priority: optional
-Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0, gir1.2-ayatanaappindicator3-0.1, power-profiles-daemon, network-manager, rfkill, xfconf, systemd, pkexec
+Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0, gir1.2-ayatanaappindicator3-0.1, power-profiles-daemon, network-manager, rfkill, xfconf, systemd, pkexec, init-system-helpers
 Description: Graphical work profile manager for Linux Mint XFCE
  Save and activate energy and supported service and radio profiles.
  Automatically discovers installed supported units.

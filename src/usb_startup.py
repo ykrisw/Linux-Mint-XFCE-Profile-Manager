@@ -3,8 +3,10 @@
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 from input_safety import ROLES, InputSafetyError, devices_from_udev, require_alternatives
+from usb_policy import UsbPolicy, run_locked
 
 
 STATE = Path("/var/lib/linux-mint-xfce-profile-manager/usb-disabled-ports.json")
@@ -87,8 +89,9 @@ def restore_ports(ports, usb_devices=USB_DEVICES, sys_devices=SYS_DEVICES):
     return restored, failures
 
 
-def detect_input():
-    subprocess.run(["/usr/bin/udevadm", "settle", "--timeout=5"], check=True, timeout=6)
+def detect_input(*, settle=True):
+    if settle:
+        subprocess.run(["/usr/bin/udevadm", "settle", "--timeout=5"], check=True, timeout=6)
     result = subprocess.run(
         ["/usr/bin/udevadm", "info", "--export-db"],
         check=True, capture_output=True, text=True, timeout=5,
@@ -114,5 +117,29 @@ def main():
     return int(bool(failures))
 
 
+def check_connections(*, startup):
+    policy = UsbPolicy()
+    if not policy.state.is_file():
+        return
+    try:
+        devices = detect_input(settle=startup)
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        devices = []
+    policy.check_input(devices, startup=startup, needs_usb=needs_usb)
+
+
+def run():
+    if sys.argv[1:] == ["--release"]:
+        UsbPolicy().enable()
+    elif sys.argv[1:] == ["--check"]:
+        check_connections(startup=False)
+    elif not sys.argv[1:]:
+        check_connections(startup=True)
+        return main()
+    else:
+        raise ValueError("Unknown USB safety operation")
+    return 0
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run_locked(run))

@@ -17,6 +17,7 @@ BUS_NAMES = {
     "001c": "internal",  # SPI
 }
 ROLES = frozenset({"keyboard", "pointer"})
+INPUT_CHECK_PREFIX = "PROFILE_MANAGER_INPUT_READY:"
 INPUT_EVENT = Struct("@llHHi")  # Linux evdev input_event
 
 
@@ -80,7 +81,7 @@ def require_alternatives(devices, blocked=frozenset({"bluetooth"}), verified=Non
     return candidates
 
 
-def confirm_alternatives(devices, candidates, timeout=12):
+def confirm_alternatives(devices, candidates, timeout=12, *, blocked=frozenset({"bluetooth"}), ready=None):
     """Observe only that keys and pointer events arrive from independent devices."""
     deadline = monotonic() + timeout
     verified = {}
@@ -94,6 +95,8 @@ def confirm_alternatives(devices, candidates, timeout=12):
                     continue
                 opened.append(fd)
                 selector.register(fd, EVENT_READ, device)
+            if selector.get_map() and ready is not None:
+                ready()
             while selector.get_map() and monotonic() < deadline:
                 for key, _ in selector.select(max(0, deadline - monotonic())):
                     try:
@@ -113,12 +116,12 @@ def confirm_alternatives(devices, candidates, timeout=12):
                         if "pointer" in key.data.roles and (kind in (2, 3) or pointer_press):
                             roles.add("pointer")
                 try:
-                    require_alternatives(devices, verified=verified)
+                    require_alternatives(devices, blocked=blocked, verified=verified)
                 except InputSafetyError:
                     continue
                 return verified
         finally:
             for fd in opened:
                 os.close(fd)
-    require_alternatives(devices, verified=verified)
+    require_alternatives(devices, blocked=blocked, verified=verified)
     return verified
