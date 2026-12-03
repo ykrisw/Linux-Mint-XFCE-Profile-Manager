@@ -4,29 +4,6 @@ CANDIDATES = {'cups.service': ('Drukowanie', 'Printing'), 'cups-browsed.service'
 
 def run(*args):
     return subprocess.run(args, capture_output=True, text=True, timeout=5, check=False)
-def discover(include_unavailable=False):
-    # One systemctl query for the catalog, including absent units.
-    result = run("systemctl", "show", "--property=Id,LoadState,ActiveState", "--", *CANDIDATES)
-    found = {}
-    for block in result.stdout.strip().split("\n\n"):
-        props = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
-        unit = props.get("Id")
-        if unit not in CANDIDATES:
-            continue
-        load = props.get("LoadState")
-        if load == "loaded":
-            found[unit] = props.get("ActiveState", "unknown")
-        elif load == "not-found":
-            if include_unavailable: found[unit] = "not-installed"
-        elif load == "masked":
-            if include_unavailable: found[unit] = "masked"
-        elif include_unavailable:
-            found[unit] = "unknown"
-    if not found and result.returncode and "LoadState=not-found" not in result.stdout:
-        raise RuntimeError(result.stderr.strip() or "Cannot inspect services")
-    if include_unavailable:
-        return {unit: found.get(unit, "unknown") for unit in CANDIDATES}
-    return found
 
 def power_profiles():
     result = run("powerprofilesctl", "list")

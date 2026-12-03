@@ -1,0 +1,146 @@
+import json
+import os
+import runpy
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+sys.path.insert(0, str(SRC))
+
+import service_backend
+from transaction import MemoryBackend, TransactionError
+
+
+class RecordedBackend(MemoryBackend):
+    def __init__(self, state, fail_after_write=None):
+        super().__init__(state)
+        self.fail_after_write = fail_after_write
+        self.writes = []
+
+    def validate(self, key, value, planned=None):
+        pass
+
+    def write(self, key, value):
+        super().write(key, value)
+        self.writes.append((key, value))
+        if self.fail_after_write == (key, value):
+            raise RuntimeError("Simulated failure after writing")
+
+
+class ActivationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ), patch.object(sys, "path", sys.path[:]), patch("os.chdir"):
+            cls.helper = runpy.run_path(str(SRC / "activate-helper"))
+
+        gtk = SimpleNamespace(ApplicationWindow=object, Application=object, MessageType=Mock())
+        modules = {
+            "gi": SimpleNamespace(require_version=Mock()),
+            "gi.repository": SimpleNamespace(Gtk=gtk, GLib=Mock(), Gio=Mock()),
+        }
+        with patch.dict(sys.modules, modules):
+            cls.window_type = runpy.run_path(str(SRC / "main.py"))["Window"]
+
+    def invoke_helper(self, profile, backend, *, lock_error=None, euid=0):
+        activate = service_backend.activate
+        with (
+            patch.object(sys, "argv", ["activate-helper", json.dumps(profile)]),
+            patch("os.geteuid", return_value=euid),
+            patch("os.open", return_value=9) as opened,
+            patch("os.close") as closed,
+            patch("fcntl.flock", side_effect=lock_error) as locked,
+            patch("service_backend.activate", side_effect=lambda request: activate(request, backend)),
+            patch("service_backend.power_profiles", return_value=["balanced", "performance"]),
+        ):
+            self.opened, self.closed, self.locked = opened, closed, locked
+            self.helper["main"]()
+
+    def test_energy_only_uses_system_wide_lock(self):
+        backend = RecordedBackend({"power": "balanced"})
+        self.invoke_helper({"power": "performance", "services": {}}, backend)
+        self.assertEqual(backend.writes, [("power", "performance")])
+        self.assertEqual(self.opened.call_args.args[0], "/run/linux-mint-xfce-profile-manager.lock")
+        self.locked.assert_called_once()
+        self.closed.assert_called_once_with(9)
+
+    def test_combined_profile_restores_services_and_power_after_write_failure(self):
+        initial = {"power": "balanced", service_backend.CUPS: "inactive"}
+        backend = RecordedBackend(initial, fail_after_write=("power", "performance"))
+        with self.assertRaises(TransactionError) as raised:
+            self.invoke_helper({"power": "performance", "services": {service_backend.CUPS: True}}, backend)
+        self.assertEqual(raised.exception.rollback_errors, ())
+        self.assertEqual(backend.state, initial)
+        self.assertEqual(backend.writes, [
+            (service_backend.CUPS, "active"),
+            ("power", "performance"),
+            ("power", "balanced"),
+            (service_backend.CUPS, "inactive"),
+        ])
+        self.closed.assert_called_once_with(9)
+
+    def test_busy_helper_refuses_both_profile_types_before_any_writes(self):
+        for services in ({}, {service_backend.CUPS: True}):
+            with self.subTest(services=services):
+                backend = RecordedBackend({"power": "balanced", service_backend.CUPS: "inactive"})
+                with self.assertRaisesRegex(RuntimeError, "Another activation is running"):
+                    self.invoke_helper(
+                        {"power": "performance", "services": services},
+                        backend,
+                        lock_error=BlockingIOError(),
+                    )
+                self.assertEqual(backend.writes, [])
+                self.closed.assert_called_once_with(9)
+
+    def test_helper_rejects_invalid_and_unauthorized_requests(self):
+        backend = RecordedBackend({"power": "balanced"})
+        with self.assertRaisesRegex(ValueError, "Unsupported request"):
+            self.invoke_helper({"power": "balanced", "services": {service_backend.CUPS: "yes"}}, backend)
+        self.opened.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "Administrator authorization required"):
+            self.invoke_helper({"power": "balanced", "services": {}}, backend, euid=1000)
+        self.opened.assert_not_called()
+        self.assertEqual(backend.writes, [])
+
+    def test_window_sends_both_profile_types_to_one_helper(self):
+        for services in ({}, {service_backend.CUPS: True}):
+            with self.subTest(services=services):
+                profile = {"power": "balanced", "services": services}
+                window = Mock(data={"profiles": {"Example": profile}})
+                with (
+                    patch("service_backend.plan"),
+                    patch("service_backend.activate") as direct_activation,
+                    patch("subprocess.run", return_value=SimpleNamespace(returncode=0)) as launch,
+                ):
+                    self.window_type.activate(window, "Example")
+
+                launch.assert_called_once()
+                args = launch.call_args.args[0]
+                self.assertEqual(args[:2], [
+                    "/usr/bin/pkexec",
+                    "/usr/lib/linux-mint-xfce-profile-manager/activate-helper",
+                ])
+                self.assertEqual(json.loads(args[2]), profile)
+                direct_activation.assert_not_called()
+                window.commit_data.assert_called_once_with({
+                    "profiles": {"Example": profile}, "last_power_profile": "Example",
+                })
+
+    def test_window_keeps_saved_state_when_authorization_is_denied(self):
+        profile = {"power": "balanced", "services": {}}
+        window = Mock(data={"profiles": {"Example": profile}, "last_power_profile": "Previous"})
+        window.t.side_effect = lambda _pl, en: en
+        with (
+            patch("service_backend.plan"),
+            patch("subprocess.run", return_value=SimpleNamespace(returncode=126, stderr="")),
+        ):
+            self.window_type.activate(window, "Example")
+        window.commit_data.assert_not_called()
+        self.assertEqual(window.data["last_power_profile"], "Previous")
+        self.assertIn("Authorization cancelled", window.message.call_args.args[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

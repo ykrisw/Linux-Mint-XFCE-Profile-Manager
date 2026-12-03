@@ -1,7 +1,6 @@
 # Development preview
 
-The application sources in `src/` and the package files in `packaging/`
-were imported from the original Preview 4 installer
+The development baseline was imported from the original Preview 4 installer
 `Linux-Mint-XFCE-Profile-Manager_0.1.0-preview4_all.deb`.
 Its Debian version is `0.1.0~preview4`, and its SHA-256 is
 `fdb7cdb471da5da2a57d38038ec17fd31eed1b3d9da0d7f87483d595b2cc5837`.
@@ -10,7 +9,7 @@ From a clean checkout of the desired commit, build the DEB and run the
 automated tests from the repository root:
 
 ```sh
-./packaging/build-deb.sh /tmp/Linux-Mint-XFCE-Profile-Manager_0.1.0-preview4_all.deb
+./packaging/build-deb.sh /tmp/Linux-Mint-XFCE-Profile-Manager_0.1.0-preview5_all.deb
 python3 -B -m unittest discover -s tests
 ```
 
@@ -24,4 +23,5 @@ and the built DEB's checksum together when handing off a build.
 
 The tests use simulated backends. Real GTK, Polkit, NetworkManager and
 systemd behaviour still requires local validation on Linux Mint XFCE.
-See the packaged README for Preview 4 capabilities and limits.
+See the packaged README for capabilities and limits. Preview 5 sends every
+profile activation through the same PolicyKit helper and system-wide lock.

@@ -10,6 +10,7 @@ os.environ.update({"PATH":"/usr/sbin:/usr/bin:/sbin:/bin", "LANG":"C.UTF-8", "HO
 os.chdir("/")
 sys.path.insert(0, "/usr/lib/linux-mint-xfce-profile-manager")
 import service_backend
+from power_backend import MODES
 
 def parse_profile(raw):
     if len(raw) > 8192:
@@ -17,7 +18,7 @@ def parse_profile(raw):
     profile = json.loads(raw)
     if type(profile) is not dict or set(profile) != {"power", "services"}:
         raise ValueError("Invalid request")
-    if profile["power"] not in ("performance", "balanced", "power-saver") or not service_backend.supported(profile) or not profile["services"]:
+    if profile["power"] not in MODES or not service_backend.supported(profile):
         raise ValueError("Unsupported request")
     return profile
 
@@ -28,7 +29,10 @@ def main():
     # /run is root-owned, and the file is not removable by unprivileged users.
     fd = os.open("/run/linux-mint-xfce-profile-manager.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("Another activation is running") from exc
         service_backend.activate(profile)
     finally:
         os.close(fd)

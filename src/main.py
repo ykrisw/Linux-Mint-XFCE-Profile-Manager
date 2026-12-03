@@ -14,7 +14,6 @@ except (ImportError, ValueError):
     Indicator = None
 import discovery, storage, service_backend
 from power_backend import PowerBackend
-from transaction import activation_lock
 
 class Window(Gtk.ApplicationWindow):
     def __init__(self, app):
@@ -101,7 +100,7 @@ class Window(Gtk.ApplicationWindow):
         languages=Gtk.ComboBoxText(); languages.append('pl','Polski'); languages.append('en','English'); languages.set_active_id(self.lang); languages.connect('changed',lambda w:self.preference('language',w.get_active_id())); prefs.pack_start(languages,False,False,0)
         tray=Gtk.CheckButton(label=self.t('Wyświetl ikonę obok zegara','Show system tray icon')); tray.set_active(self.data.get('tray',False)); tray.connect('toggled',lambda w:self.preference('tray',w.get_active())); prefs.pack_start(tray,False,False,0)
         autostart=Gtk.CheckButton(label=self.t('Uruchamiaj aplikację po zalogowaniu','Start application at login')); autostart.set_active(self.autostart_path().is_file()); autostart.connect('toggled',self.set_autostart); prefs.pack_start(autostart,False,False,0)
-        about=Gtk.Label(label='Linux Mint XFCE Profile Manager\n'+self.t('Autor','Author')+': Krzysztof Wojciechowski\nMIT\n0.1.0 preview 3'); tabs.append_page(about,Gtk.Label(label=self.t('O programie','About')))
+        about=Gtk.Label(label='Linux Mint XFCE Profile Manager\n'+self.t('Autor','Author')+': Krzysztof Wojciechowski\nMIT\n0.1.0 preview 5'); tabs.append_page(about,Gtk.Label(label=self.t('O programie','About')))
         self.profiles.set_active(0); self.loading=False; self.load_profile(''); self.show_all(); self.update_dirty(); self.update_active_label()
     def autostart_path(self): return storage.PATH.parent.parent/'autostart/linux-mint-xfce-profile-manager.desktop'
     def set_autostart(self,w):
@@ -206,17 +205,18 @@ class Window(Gtk.ApplicationWindow):
         p=self.data['profiles'][name]
         if p['services'] and not self.confirm(self.t('Zastosować zmiany usług?','Apply service changes?'),self.t('Zmiany mogą przerwać drukowanie, połączenia sieciowe, sesje zdalne i dostęp do urządzeń. Przy wyłączaniu sieci lub Bluetooth używaj lokalnej klawiatury i myszy. Nie wyłączaj połączenia używanego przez bramę sieciową.','Changes may interrupt printing, network connections, remote sessions and device access. Use a local keyboard and mouse when disabling networking or Bluetooth. Do not disconnect a gateway connection.')): return
         try:
-            with activation_lock():
-                if p['services']:
-                    # Validate before requesting a single administrator authorization.
-                    service_backend.plan(p, service_backend.ServiceBackend())
-                    result = subprocess.run(['/usr/bin/pkexec','/usr/lib/linux-mint-xfce-profile-manager/activate-helper',json.dumps({'power':p['power'],'services':p['services']})],capture_output=True,text=True)
-                    if result.returncode:
-                        raise RuntimeError(result.stderr.strip() or self.t('Anulowano autoryzację lub aktywacja nie powiodła się.','Authorization cancelled or activation failed.'))
-                else:
-                    service_backend.activate(p)
-                new=copy.deepcopy(self.data); new['last_power_profile']=name
-                saved=self.commit_data(new)
+            # Catch unavailable settings before requesting administrator authorization.
+            service_backend.plan(p, service_backend.ServiceBackend())
+            request = json.dumps({'power': p['power'], 'services': p['services']})
+            result = subprocess.run(
+                ['/usr/bin/pkexec', '/usr/lib/linux-mint-xfce-profile-manager/activate-helper', request],
+                capture_output=True, text=True,
+            )
+            if result.returncode:
+                raise RuntimeError(result.stderr.strip() or self.t('Anulowano autoryzację lub aktywacja nie powiodła się.','Authorization cancelled or activation failed.'))
+            new = copy.deepcopy(self.data)
+            new['last_power_profile'] = name
+            saved = self.commit_data(new)
         except Exception as e:
             self.show_window(); self.message(self.t('Błąd aktywacji','Activation error'),str(e),Gtk.MessageType.ERROR); self.update_active_label(); return
         self.refresh(); self.update_active_label(); self.status.set_text(self.t('Profil zastosowany.','Profile applied.') if saved else self.t('System zmieniony; zapis profilu nie powiódł się.','System changed; profile save failed.'))
