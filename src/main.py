@@ -166,6 +166,7 @@ class Window(Gtk.Window):
             self.tray.set_status(Indicator.IndicatorStatus.PASSIVE)
 
     def show_window(self, *args):
+        self.get_child().set_current_page(0)
         self.show_all()
         self.deiconify()
         self.present()
