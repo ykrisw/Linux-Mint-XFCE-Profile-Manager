@@ -14,6 +14,7 @@ import preflight
 import storage
 from power_backend import PowerBackend
 from transaction import Change, apply
+import service_backend
 
 class Window(Gtk.Window):
     def __init__(self):
@@ -111,7 +112,7 @@ class Window(Gtk.Window):
         self.activate_button = activate
         activate.set_sensitive(False)
         activate.connect("clicked", self.activate_selected)
-        activate.set_tooltip_text(self.t("Na razie tylko zapisane profile bez zmian usług","Currently saved profiles without service changes only"))
+        activate.set_tooltip_text(self.t("Test: energia i wykrywanie drukarek","Pilot: power and printer discovery"))
         actions.pack_start(activate, True, True, 0)
         check = Gtk.Button(label=self.t("Sprawdź profil", "Check profile"))
         check.connect("clicked", self.check_profile)
@@ -205,7 +206,7 @@ class Window(Gtk.Window):
             if self.tray is None:
                 self.tray = Indicator.Indicator.new("linux-mint-xfce-profile-manager", "preferences-system", Indicator.IndicatorCategory.APPLICATION_STATUS)
             menu = Gtk.Menu()
-            heading = Gtk.MenuItem(label=self.t("Profile — test energii","Profiles — power test"))
+            heading = Gtk.MenuItem(label=self.t("Profile — test aktywacji","Profiles — activation pilot"))
             heading.set_sensitive(False)
             menu.append(heading)
             for name in sorted(self.data["profiles"]):
@@ -400,7 +401,7 @@ class Window(Gtk.Window):
 
     def can_activate(self, name):
         p = self.data["profiles"].get(name)
-        return bool(p and p.get("services") == {} and p.get("power") in ("performance", "balanced", "power-saver"))
+        return bool(p and service_backend.supported(p) and p.get("power") in ("performance", "balanced", "power-saver"))
 
     def update_active_label(self):
         name = self.data.get("last_power_profile")
@@ -410,7 +411,13 @@ class Window(Gtk.Window):
         except Exception:
             current = None
         labels = {"performance": self.t("Wysoka wydajność","High performance"), "balanced": self.t("Zrównoważony","Balanced"), "power-saver": self.t("Oszczędzanie energii","Power saver")}
-        active = name if name and self.can_activate(name) and profile.get("power") == current else self.t("brak potwierdzonego","none verified")
+        matches = bool(name and self.can_activate(name) and profile.get("power") == current)
+        if matches:
+            try:
+                matches = all(service_backend.ServiceBackend().read(k) == ("active" if v else "inactive") for k,v in profile["services"].items())
+            except Exception:
+                matches = False
+        active = name if matches else self.t("brak potwierdzonego","none verified")
         self.active_label.set_text(self.t("Profil pracy: ","Work profile: ") + active + "\n" + self.t("Energia: ","Power: ") + labels.get(current, self.t("nieznany","unknown")))
 
     def activate_selected(self, *args):
@@ -426,7 +433,16 @@ class Window(Gtk.Window):
         profile = self.data["profiles"][name]
         backend = PowerBackend()
         try:
-            apply([Change("power", profile["power"])], backend)
+            if profile["services"]:
+                dialog = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.OK_CANCEL, text=self.t("Zmienić stan wykrywania drukarek?","Change printer discovery state?"))
+                dialog.format_secondary_text(self.t("Zmiana dotyczy bieżącej sesji. Może zmienić dostępność drukarek sieciowych.","Runtime change only. Network printer availability may change."))
+                answer = dialog.run()
+                dialog.destroy()
+                if answer != Gtk.ResponseType.OK:
+                    return
+                service_backend.activate(profile)
+            else:
+                apply([Change("power", profile["power"])], backend)
         except Exception as exc:
             self.show_window()
             self.status.set_text(self.t("Błąd aktywacji: ","Activation error: ") + str(exc))
@@ -439,7 +455,8 @@ class Window(Gtk.Window):
             self.show_window()
             self.status.set_text(self.t("Energia zmieniona, błąd zapisu: ","Power changed, storage error: ") + str(exc))
         else:
-            self.status.set_text(self.t("Profil energetyczny zastosowany.","Power profile applied."))
+            self.status.set_text(self.t("Profil zastosowany.","Profile applied."))
+        self.refresh()
         self.update_active_label()
 
     def check_profile(self, *args):
