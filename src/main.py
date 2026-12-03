@@ -41,7 +41,6 @@ class Window(Gtk.Window):
         self.name.set_placeholder_text(self.t("Nazwa profilu", "Profile name"))
         page.pack_start(self.name, False, False, 0)
         self.power = Gtk.ComboBoxText()
-        self.power.append("", self.t("Nie ustawiono", "Not set"))
         try:
             available = discovery.power_profiles()
         except Exception:
@@ -138,8 +137,15 @@ class Window(Gtk.Window):
         p = self.data["profiles"].get(self.selected,{})
         self.draft = dict(p.get("services",{}))
         self.name.set_text(self.selected or "")
-        if not self.power.set_active_id(p.get("power") or ""):
-            self.power.set_active(0)
+        desired = p.get("power")
+        if not desired:
+            try:
+                result = discovery.run("powerprofilesctl", "get")
+                desired = result.stdout.strip() if result.returncode == 0 else None
+            except Exception:
+                desired = None
+        if not desired or not self.power.set_active_id(desired):
+            self.power.set_active(-1)
         self.refresh()
 
     def refresh(self,*args):
@@ -171,6 +177,9 @@ class Window(Gtk.Window):
 
     def save_profile(self,*args):
         name = self.name.get_text().strip()
+        if not self.power.get_active_id():
+            self.status.set_text(self.t("Wybierz dostępny profil energetyczny.","Select an available power profile."))
+            return
         if not name or (name in self.data["profiles"] and name != self.selected):
             self.status.set_text(self.t("Podaj unikalną nazwę.","Enter a unique name."))
             return
