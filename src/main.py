@@ -21,6 +21,9 @@ class Window(Gtk.Window):
         self.lang = self.data.get("language", "pl")
         self.draft = {}
         self.selected = None
+        self.baseline = None
+        self.loading = False
+        self.switch_baseline = {}
         self.switches = []
         self.last_units = None
         self.refresh_source = None
@@ -46,6 +49,7 @@ class Window(Gtk.Window):
         return en if self.lang == "en" else pl
 
     def build(self):
+        self.baseline = None
         old = self.get_child()
         if old:
             self.remove(old)
@@ -61,6 +65,9 @@ class Window(Gtk.Window):
         for name in sorted(self.data["profiles"]):
             self.profiles.append(name, name)
         page.pack_start(self.profiles, False, False, 0)
+        self.edit_status = Gtk.Label()
+        self.edit_status.set_xalign(0)
+        page.pack_start(self.edit_status, False, False, 0)
         self.name = Gtk.Entry()
         self.name.set_placeholder_text(self.t("Nazwa profilu", "Profile name"))
         page.pack_start(self.name, False, False, 0)
@@ -83,14 +90,18 @@ class Window(Gtk.Window):
         page.pack_start(self.status, False, False, 0)
         actions = Gtk.Box(spacing=8)
         page.pack_start(actions, False, False, 0)
-        for label, callback in ((self.t("Usuń","Delete"),self.delete_profile),(self.t("Zapisz","Save"),self.save_profile)):
+        for label, callback in ((self.t("Usuń","Delete"),self.delete_profile),(self.t("Cofnij zmiany","Revert changes"),self.revert_profile),(self.t("Zapisz","Save"),self.save_profile)):
             b = Gtk.Button(label=label)
             b.connect("clicked", callback)
+            if callback == self.revert_profile:
+                self.revert_button = b
             actions.pack_start(b, True, True, 0)
         activate = Gtk.Button(label=self.t("Aktywuj","Activate"))
         activate.set_sensitive(False)
         activate.set_tooltip_text(self.t("Aktywacja zablokowana do zakończenia testów bezpieczeństwa","Activation locked pending safety tests"))
         actions.pack_start(activate, True, True, 0)
+        self.name.connect("changed", self.update_dirty)
+        self.power.connect("changed", self.update_dirty)
         self.profiles.connect("changed", self.select_profile)
         self.profiles.set_active(0)
         prefs = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -150,6 +161,8 @@ class Window(Gtk.Window):
 
     def rebuild_language(self):
         name, power, draft, selected = self.name.get_text(), self.power.get_active_id(), dict(self.draft), self.selected
+        baseline = self.baseline
+        switch_baseline = dict(self.switch_baseline)
         page = self.get_child().get_current_page()
         self.lang = self.data.get("language","pl")
         self.build()
@@ -157,7 +170,10 @@ class Window(Gtk.Window):
         self.name.set_text(name)
         self.power.set_active_id(power or "")
         self.draft = draft
+        self.baseline = baseline
+        self.switch_baseline = switch_baseline
         self.refresh()
+        self.update_dirty()
         self.get_child().set_current_page(page)
         self.update_tray()
         return False
@@ -196,18 +212,39 @@ class Window(Gtk.Window):
         self.refresh()
 
     def on_close(self, *args):
+        if not self.confirm_changes():
+            return True
         if self.tray is not None and self.data.get("tray", False):
             self.hide()
             return True
         return False
 
     def quit_app(self, *args):
+        if not self.confirm_changes():
+            return
         if self.tray is not None:
             self.tray.set_status(Indicator.IndicatorStatus.PASSIVE)
         self.destroy()
 
     def select_profile(self,*args):
-        self.selected = self.profiles.get_active_id()
+        if self.loading:
+            return
+        target = self.profiles.get_active_id()
+        if self.baseline is not None and target != self.selected:
+            if not self.confirm_changes():
+                self.loading = True
+                self.profiles.set_active_id(self.selected or "")
+                self.loading = False
+                return
+            self.loading = True
+            self.profiles.set_active_id(target or "")
+            self.loading = False
+        self.load_profile(target)
+
+    def load_profile(self, target):
+        self.loading = True
+        self.selected = target
+        self.switch_baseline = {}
         p = self.data["profiles"].get(self.selected,{})
         self.draft = dict(p.get("services",{}))
         self.name.set_text(self.selected or "")
@@ -220,7 +257,69 @@ class Window(Gtk.Window):
                 desired = None
         if not desired or not self.power.set_active_id(desired):
             self.power.set_active(-1)
+        self.baseline = self.snapshot()
         self.refresh()
+        self.loading = False
+        self.update_dirty()
+
+    def snapshot(self):
+        return (self.name.get_text(), self.power.get_active_id(), dict(self.draft))
+
+    def dirty(self):
+        return self.baseline is not None and self.snapshot() != self.baseline
+
+    def update_dirty(self, *args):
+        if self.loading or self.baseline is None:
+            return
+        name = self.name.get_text().strip() or self.t("Nowy profil","New profile")
+        if self.dirty():
+            self.edit_status.set_markup("<b>" + GLib.markup_escape_text(name + " *") + "</b>  <span foreground='#d58b35'>" + self.t("Niezapisane zmiany","Unsaved changes") + "</span>")
+        else:
+            self.edit_status.set_text(name)
+        self.revert_button.set_sensitive(self.dirty())
+
+    def revert_profile(self, *args):
+        if self.baseline is None:
+            return
+        self.loading = True
+        name, power, draft = self.baseline
+        self.name.set_text(name)
+        if power:
+            self.power.set_active_id(power)
+        else:
+            self.power.set_active(-1)
+        self.draft = dict(draft)
+        self.switch_baseline = {}
+        self.refresh()
+        self.loading = False
+        self.update_dirty()
+
+    def confirm_changes(self):
+        if not self.dirty():
+            return True
+        dialog = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.NONE, text=self.t("Zapisać zmiany w profilu?","Save profile changes?"))
+        dialog.add_button(self.t("Anuluj","Cancel"), Gtk.ResponseType.CANCEL)
+        dialog.add_button(self.t("Odrzuć zmiany","Discard changes"), Gtk.ResponseType.REJECT)
+        dialog.add_button(self.t("Zapisz","Save"), Gtk.ResponseType.ACCEPT)
+        answer = dialog.run()
+        dialog.destroy()
+        if answer == Gtk.ResponseType.ACCEPT:
+            return self.save_profile()
+        if answer == Gtk.ResponseType.REJECT:
+            self.revert_profile()
+            return True
+        return False
+
+    def switch_changed(self, widget, param, unit):
+        if self.loading:
+            return
+        value = widget.get_active()
+        original = self.baseline[2] if self.baseline else {}
+        if unit not in original and value == self.switch_baseline.get(unit):
+            self.draft.pop(unit, None)
+        else:
+            self.draft[unit] = value
+        self.update_dirty()
 
     def refresh(self,*args,automatic=False):
         try:
@@ -247,9 +346,11 @@ class Window(Gtk.Window):
             indicator.set_markup('<span foreground="'+color+'">'+GLib.markup_escape_text(status)+'</span>')
             row.pack_start(indicator,False,False,0)
             switch = Gtk.Switch()
+            if unit not in self.draft:
+                self.switch_baseline[unit] = state == "active"
             switch.set_active(self.draft.get(unit,state=="active"))
             switch.set_sensitive(state in ("active","inactive"))
-            switch.connect("notify::active",lambda w,p,u=unit:self.draft.__setitem__(u,w.get_active()))
+            switch.connect("notify::active",self.switch_changed,unit)
             row.pack_start(switch,False,False,0)
             self.services.pack_start(row,False,False,0)
         self.services.show_all()
@@ -273,10 +374,10 @@ class Window(Gtk.Window):
         name = self.name.get_text().strip()
         if not self.power.get_active_id():
             self.status.set_text(self.t("Wybierz dostępny profil energetyczny.","Select an available power profile."))
-            return
+            return False
         if not name or (name in self.data["profiles"] and name != self.selected):
             self.status.set_text(self.t("Podaj unikalną nazwę.","Enter a unique name."))
-            return
+            return False
         if self.selected and self.selected != name:
             self.data["profiles"].pop(self.selected,None)
         self.data["profiles"][name] = {"power":self.power.get_active_id(),"services":dict(self.draft)}
@@ -284,6 +385,7 @@ class Window(Gtk.Window):
         self.build()
         self.profiles.set_active_id(name)
         self.update_tray()
+        return True
 
 if __name__ == "__main__":
     window = Window()
