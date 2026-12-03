@@ -10,6 +10,7 @@ try:
 except (ImportError, ValueError):
     Indicator = None
 import discovery
+import preflight
 import storage
 
 class Window(Gtk.Window):
@@ -106,6 +107,9 @@ class Window(Gtk.Window):
         activate.set_sensitive(False)
         activate.set_tooltip_text(self.t("Aktywacja zablokowana do zakończenia testów bezpieczeństwa","Activation locked pending safety tests"))
         actions.pack_start(activate, True, True, 0)
+        check = Gtk.Button(label=self.t("Sprawdź profil", "Check profile"))
+        check.connect("clicked", self.check_profile)
+        page.pack_start(check, False, False, 0)
         self.name.connect("changed", self.update_dirty)
         self.power.connect("changed", self.update_dirty)
         self.profiles.connect("changed", self.select_profile)
@@ -383,6 +387,21 @@ class Window(Gtk.Window):
             self.services.pack_start(row,False,False,0)
         self.services.show_all()
         self.status.set_text(self.t("Tryb testowy: zapis nie zmienia systemu.","Preview: saving does not change system settings."))
+
+    def check_profile(self, *args):
+        try:
+            rows, issues = preflight.preview({"power": self.power.get_active_id(), "services": self.draft})
+            lines = [unit + ": " + str(row["current"]) + " → " + (self.t("włącz", "on") if row["desired"] else self.t("wyłącz", "off")) for unit, row in rows.items()]
+            lines += issues
+            details = "\n".join(lines) or self.t("Brak zmian usług.", "No service changes.")
+            title = self.t("Wymagana dalsza kontrola", "Further review required") if issues else self.t("Wstępna kontrola zakończona", "Preliminary check complete")
+        except Exception as exc:
+            title = self.t("Błąd kontroli", "Check error")
+            details = str(exc)
+        dialog = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.INFO, buttons=Gtk.ButtonsType.OK, text=title)
+        dialog.format_secondary_text(details + "\n\n" + self.t("Test tylko do odczytu. Nie zmienia systemu.", "Read-only test. No system changes."))
+        dialog.run()
+        dialog.destroy()
 
     def delete_profile(self,*args):
         if not self.selected:
