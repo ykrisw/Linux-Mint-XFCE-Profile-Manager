@@ -12,6 +12,8 @@ except (ImportError, ValueError):
 import discovery
 import preflight
 import storage
+from power_backend import PowerBackend
+from transaction import Change, apply
 
 class Window(Gtk.Window):
     def __init__(self):
@@ -44,6 +46,7 @@ class Window(Gtk.Window):
     def auto_refresh(self):
         if self.get_visible():
             self.refresh(automatic=True)
+            self.update_active_label()
         return True
 
     def t(self, pl, en):
@@ -60,7 +63,8 @@ class Window(Gtk.Window):
         self.add(tabs)
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         tabs.append_page(page, Gtk.Label(label=self.t("Profile", "Profiles")))
-        page.pack_start(Gtk.Label(label=self.t("Aktywny profil: brak — tryb testowy","Active profile: none — preview mode")), False, False, 0)
+        self.active_label = Gtk.Label()
+        page.pack_start(self.active_label, False, False, 0)
         self.profiles = Gtk.ComboBoxText()
         self.profiles.append("", self.t("Nowy profil", "New profile"))
         for name in sorted(self.data["profiles"]):
@@ -104,8 +108,10 @@ class Window(Gtk.Window):
                 self.revert_button = b
             actions.pack_start(b, True, True, 0)
         activate = Gtk.Button(label=self.t("Aktywuj","Activate"))
+        self.activate_button = activate
         activate.set_sensitive(False)
-        activate.set_tooltip_text(self.t("Aktywacja zablokowana do zakończenia testów bezpieczeństwa","Activation locked pending safety tests"))
+        activate.connect("clicked", self.activate_selected)
+        activate.set_tooltip_text(self.t("Na razie tylko zapisane profile bez zmian usług","Currently saved profiles without service changes only"))
         actions.pack_start(activate, True, True, 0)
         check = Gtk.Button(label=self.t("Sprawdź profil", "Check profile"))
         check.connect("clicked", self.check_profile)
@@ -136,6 +142,7 @@ class Window(Gtk.Window):
         tabs.append_page(about,Gtk.Label(label=self.t("O programie","About")))
         self.show_all()
         self.update_dirty()
+        self.update_active_label()
 
     def preference(self,key,value):
         self.data[key] = value
@@ -198,12 +205,13 @@ class Window(Gtk.Window):
             if self.tray is None:
                 self.tray = Indicator.Indicator.new("linux-mint-xfce-profile-manager", "preferences-system", Indicator.IndicatorCategory.APPLICATION_STATUS)
             menu = Gtk.Menu()
-            heading = Gtk.MenuItem(label=self.t("Profile — aktywacja zablokowana","Profiles — activation locked"))
+            heading = Gtk.MenuItem(label=self.t("Profile — test energii","Profiles — power test"))
             heading.set_sensitive(False)
             menu.append(heading)
             for name in sorted(self.data["profiles"]):
                 item = Gtk.MenuItem(label=name)
-                item.set_sensitive(False)
+                item.set_sensitive(self.can_activate(name))
+                item.connect("activate", self.activate_tray, name)
                 menu.append(item)
             menu.append(Gtk.SeparatorMenuItem())
             for label, callback in ((self.t("Otwórz program","Open application"), self.show_window), (self.t("Zakończ","Quit"), self.quit_app)):
@@ -223,6 +231,7 @@ class Window(Gtk.Window):
         self.deiconify()
         self.present()
         self.refresh()
+        self.update_active_label()
 
     def on_close(self, *args):
         if not self.confirm_changes():
@@ -309,6 +318,7 @@ class Window(Gtk.Window):
         else:
             self.edit_status.set_text(name)
         self.revert_button.set_sensitive(self.dirty())
+        self.activate_button.set_sensitive(not self.dirty() and self.can_activate(self.selected))
 
     def revert_profile(self, *args):
         if self.baseline is None:
@@ -388,6 +398,50 @@ class Window(Gtk.Window):
         self.services.show_all()
         self.status.set_text(self.t("Tryb testowy: zapis nie zmienia systemu.","Preview: saving does not change system settings."))
 
+    def can_activate(self, name):
+        p = self.data["profiles"].get(name)
+        return bool(p and p.get("services") == {} and p.get("power") in ("performance", "balanced", "power-saver"))
+
+    def update_active_label(self):
+        name = self.data.get("last_power_profile")
+        profile = self.data["profiles"].get(name, {})
+        try:
+            current = PowerBackend().read("power")
+        except Exception:
+            current = None
+        labels = {"performance": self.t("Wysoka wydajność","High performance"), "balanced": self.t("Zrównoważony","Balanced"), "power-saver": self.t("Oszczędzanie energii","Power saver")}
+        active = name if name and self.can_activate(name) and profile.get("power") == current else self.t("brak potwierdzonego","none verified")
+        self.active_label.set_text(self.t("Profil pracy: ","Work profile: ") + active + "\n" + self.t("Energia: ","Power: ") + labels.get(current, self.t("nieznany","unknown")))
+
+    def activate_selected(self, *args):
+        if not self.dirty():
+            self.activate_power(self.selected)
+
+    def activate_tray(self, widget, name):
+        self.activate_power(name)
+
+    def activate_power(self, name):
+        if not self.can_activate(name):
+            return
+        profile = self.data["profiles"][name]
+        backend = PowerBackend()
+        try:
+            apply([Change("power", profile["power"])], backend)
+        except Exception as exc:
+            self.show_window()
+            self.status.set_text(self.t("Błąd aktywacji: ","Activation error: ") + str(exc))
+            self.update_active_label()
+            return
+        self.data["last_power_profile"] = name
+        try:
+            storage.save(self.data)
+        except Exception as exc:
+            self.show_window()
+            self.status.set_text(self.t("Energia zmieniona, błąd zapisu: ","Power changed, storage error: ") + str(exc))
+        else:
+            self.status.set_text(self.t("Profil energetyczny zastosowany.","Power profile applied."))
+        self.update_active_label()
+
     def check_profile(self, *args):
         try:
             rows, issues = preflight.preview({"power": self.power.get_active_id(), "services": self.draft})
@@ -413,6 +467,8 @@ class Window(Gtk.Window):
         if answer != Gtk.ResponseType.YES:
             return
         del self.data["profiles"][self.selected]
+        if self.data.get("last_power_profile") == self.selected:
+            self.data.pop("last_power_profile", None)
         storage.save(self.data)
         self.build()
         self.update_tray()
@@ -427,6 +483,8 @@ class Window(Gtk.Window):
             return False
         if self.selected and self.selected != name:
             self.data["profiles"].pop(self.selected,None)
+        if self.data.get("last_power_profile") == self.selected and self.dirty():
+            self.data.pop("last_power_profile", None)
         self.data["profiles"][name] = {"power":self.power.get_active_id(),"services":dict(self.draft)}
         storage.save(self.data)
         self.build()
