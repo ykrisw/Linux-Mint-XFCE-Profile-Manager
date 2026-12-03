@@ -42,7 +42,7 @@ def apply(changes, backend):
                     backend.write(key, before[key])
             except Exception as rollback:
                 errors.append(key + ": " + str(rollback))
-        for key in attempted:
+        for key in before:
             try:
                 if backend.read(key) != before[key]:
                     errors.append(key + ": restoration not verified")
