@@ -2,6 +2,13 @@
 import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, GLib
+from pathlib import Path
+import re
+try:
+    gi.require_version("AyatanaAppIndicator3", "0.1")
+    from gi.repository import AyatanaAppIndicator3 as Indicator
+except (ImportError, ValueError):
+    Indicator = None
 import discovery
 import storage
 
@@ -16,6 +23,8 @@ class Window(Gtk.Window):
         self.selected = None
         self.switches = []
         self.tray = None
+        self.system_theme = Gtk.Settings.get_default().get_property("gtk-theme-name")
+        self.connect("delete-event", self.on_close)
         self.build()
         self.update_tray()
 
@@ -104,9 +113,24 @@ class Window(Gtk.Window):
     def apply_theme(self):
         settings = Gtk.Settings.get_default()
         theme = self.data.get("theme", "system")
+        try:
+            result = discovery.run("xfconf-query", "-c", "xsettings", "-p", "/Net/ThemeName")
+            if result.returncode == 0 and result.stdout.strip():
+                self.system_theme = result.stdout.strip()
+        except (OSError, RuntimeError):
+            pass
+        target = self.system_theme
+        match = re.fullmatch(r"(Mint-[LY])(?:-Dark(?:er)?)?(-[A-Za-z]+)?", target)
+        if theme != "system" and match:
+            base, accent = match.groups()
+            candidate = base + ("-Dark" if theme == "dark" else "") + (accent or "")
+            if (Path("/usr/share/themes") / candidate / "gtk-3.0").is_dir():
+                target = candidate
         if theme == "system":
+            settings.reset_property("gtk-theme-name")
             settings.reset_property("gtk-application-prefer-dark-theme")
         else:
+            settings.set_property("gtk-theme-name", target)
             settings.set_property("gtk-application-prefer-dark-theme", theme == "dark")
 
     def rebuild_language(self):
@@ -120,17 +144,42 @@ class Window(Gtk.Window):
         self.draft = draft
         self.refresh()
         self.get_child().set_current_page(page)
+        self.update_tray()
         return False
 
     def update_tray(self):
         if self.data.get("tray",False):
+            if Indicator is None:
+                self.status.set_text(self.t("Brak obsługi Ayatana AppIndicator.","Ayatana AppIndicator unavailable."))
+                return
             if self.tray is None:
-                self.tray = Gtk.StatusIcon.new_from_icon_name("preferences-system")
-                self.tray.set_tooltip_text("Linux Mint XFCE Profile Manager")
-                self.tray.connect("activate",lambda *_:self.present())
-            self.tray.set_visible(True)
+                self.tray = Indicator.Indicator.new("linux-mint-xfce-profile-manager", "preferences-system", Indicator.IndicatorCategory.APPLICATION_STATUS)
+            menu = Gtk.Menu()
+            for label, callback in ((self.t("Otwórz program","Open application"), self.show_window), (self.t("Zakończ","Quit"), self.quit_app)):
+                item = Gtk.MenuItem(label=label)
+                item.connect("activate", callback)
+                menu.append(item)
+            menu.show_all()
+            self.tray.set_menu(menu)
+            self.tray.set_status(Indicator.IndicatorStatus.ACTIVE)
         elif self.tray is not None:
-            self.tray.set_visible(False)
+            self.tray.set_status(Indicator.IndicatorStatus.PASSIVE)
+
+    def show_window(self, *args):
+        self.show_all()
+        self.deiconify()
+        self.present()
+
+    def on_close(self, *args):
+        if self.tray is not None and self.data.get("tray", False):
+            self.hide()
+            return True
+        return False
+
+    def quit_app(self, *args):
+        if self.tray is not None:
+            self.tray.set_status(Indicator.IndicatorStatus.PASSIVE)
+        self.destroy()
 
     def select_profile(self,*args):
         self.selected = self.profiles.get_active_id()
