@@ -88,11 +88,6 @@ class Window(Gtk.ApplicationWindow):
         add(Gtk.Label(label=self.t('Katalog usług — dostępność i stan','Service catalog — availability and state')))
         scroll=add(Gtk.ScrolledWindow(),True); scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC); scroll.set_min_content_height(180); self.services=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=8); scroll.add(self.services); scroll.set_overlay_scrolling(False); scroll.get_style_context().add_class("profile-services"); css=Gtk.CssProvider(); css.load_from_data(b".profile-services scrollbar.vertical, .profile-services scrollbar.vertical trough, .profile-services scrollbar.vertical slider { min-width: 21px; } "); Gtk.StyleContext.add_provider_for_screen(self.get_screen(),css,Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.status=add(Gtk.Label()); self.status.set_line_wrap(True)
-        self.unavailable_button=add(Gtk.Button(label=self.t(
-            'Usuń niedostępne ustawienia z profilu', 'Remove unavailable settings from profile',
-        )))
-        self.unavailable_button.set_no_show_all(True)
-        self.unavailable_button.connect('clicked', self.remove_unavailable_settings)
         actions=add(Gtk.Box(spacing=8))
         for label,callback,attr in [(self.t('Usuń','Delete'),self.delete_profile,'delete_button'),(self.t('Cofnij zmiany','Revert changes'),self.revert_profile,'revert_button'),(self.t('Zapisz','Save'),self.save_profile,'save_button'),(self.t('Aktywuj','Activate'),self.activate_selected,'activate_button')]:
             button=Gtk.Button(label=label); button.connect('clicked',callback); actions.pack_start(button,True,True,0); setattr(self,attr,button)
@@ -105,7 +100,7 @@ class Window(Gtk.ApplicationWindow):
         languages=Gtk.ComboBoxText(); languages.append('pl','Polski'); languages.append('en','English'); languages.set_active_id(self.lang); languages.connect('changed',lambda w:self.preference('language',w.get_active_id())); prefs.pack_start(languages,False,False,0)
         tray=Gtk.CheckButton(label=self.t('Wyświetl ikonę obok zegara','Show system tray icon')); tray.set_active(self.data.get('tray',False)); tray.connect('toggled',lambda w:self.preference('tray',w.get_active())); prefs.pack_start(tray,False,False,0)
         autostart=Gtk.CheckButton(label=self.t('Uruchamiaj aplikację po zalogowaniu','Start application at login')); autostart.set_active(self.autostart_path().is_file()); autostart.connect('toggled',self.set_autostart); prefs.pack_start(autostart,False,False,0)
-        about=Gtk.Label(label='Linux Mint XFCE Profile Manager\n'+self.t('Autor','Author')+': Krzysztof Wojciechowski\nMIT\n0.1.0 preview 9'); tabs.append_page(about,Gtk.Label(label=self.t('O programie','About')))
+        about=Gtk.Label(label='Linux Mint XFCE Profile Manager\n'+self.t('Autor','Author')+': Krzysztof Wojciechowski\nMIT\n0.1.0 preview 10'); tabs.append_page(about,Gtk.Label(label=self.t('O programie','About')))
         self.profiles.set_active(0); self.loading=False; self.load_profile(''); self.show_all(); self.update_dirty(); self.update_active_label()
     def autostart_path(self): return storage.PATH.parent.parent/'autostart/linux-mint-xfce-profile-manager.desktop'
     def set_autostart(self,w):
@@ -153,19 +148,6 @@ class Window(Gtk.ApplicationWindow):
         self.new_edit_status.set_markup(msg if dirty else '')
         self.edit_status.set_markup('<b>'+GLib.markup_escape_text(self.selected)+ (mark(' *') if dirty else '')+'</b> '+(msg if dirty else ''))
         self.revert_button.set_sensitive(dirty); self.delete_button.set_sensitive(bool(self.selected)); self.activate_button.set_sensitive(not dirty and self.can_activate(self.selected))
-        self.unavailable_button.set_visible(bool(self.unavailable_settings()))
-    def unavailable_settings(self):
-        return sorted(self.draft.keys() - self.last_units.keys()) if self.last_units is not None else []
-    def remove_unavailable_settings(self,*_):
-        missing = self.unavailable_settings()
-        if not missing:
-            return
-        title = self.t('Usunąć niedostępne ustawienia?', 'Remove unavailable settings?')
-        detail = '\n'.join(discovery.CANDIDATES.get(unit, (unit, unit))[self.lang=='en'] for unit in missing)
-        if self.confirm(title, detail):
-            for unit in missing:
-                self.draft.pop(unit, None)
-            self.update_dirty()
     def revert_profile(self,*_):
         if self.baseline is None: return
         self.loading=True; name,power,draft=self.baseline; self.name.set_text(name)
@@ -205,7 +187,6 @@ class Window(Gtk.ApplicationWindow):
             elif unit not in service_backend.PILOT: switch.set_tooltip_text(self.t('Tylko odczyt — niezweryfikowana usługa','Read-only — service not validated'))
             switch.connect('notify::active',self.switch_changed,unit); row.pack_start(switch,False,False,0); self.services.pack_start(row,False,False,0)
         self.services.show_all()
-        self.unavailable_button.set_visible(bool(self.unavailable_settings()))
     def auto_refresh(self):
         if self.get_visible(): self.refresh(automatic=True); self.update_active_label()
         return True
@@ -213,10 +194,24 @@ class Window(Gtk.ApplicationWindow):
         p=self.data['profiles'].get(name); return bool(p and service_backend.supported(p) and p.get('power') in self.labels)
     def update_active_label(self):
         name=self.data.get('last_power_profile'); p=self.data['profiles'].get(name,{})
+        skipped = self.data.get('last_skipped_services', [])
         try:
-            b=service_backend.ServiceBackend(); current=b.read('power'); matches=self.can_activate(name) and p.get('power')==current and all(b.read(k)==('active' if v else 'inactive') for k,v in p.get('services',{}).items())
+            b=service_backend.ServiceBackend(); current=b.read('power'); matches=self.can_activate(name) and p.get('power')==current and all(b.read(k)==('active' if v else 'inactive') for k,v in p.get('services',{}).items() if k not in skipped)
         except Exception: current=None; matches=False
-        self.active_label.set_text(self.t('Profil pracy: ','Work profile: ')+(name if matches else self.t('brak potwierdzonego','none verified'))+'\n'+self.t('Energia: ','Power: ')+self.labels.get(current,self.t('nieznany','unknown')))
+        label = name if matches else self.t('brak potwierdzonego', 'none verified')
+        if matches and skipped:
+            label += self.t(' (częściowo zastosowany)', ' (partially applied)')
+        self.active_label.set_text(self.t('Profil pracy: ','Work profile: ')+label+'\n'+self.t('Energia: ','Power: ')+self.labels.get(current,self.t('nieznany','unknown')))
+    def skipped_details(self, skipped):
+        reasons = {
+            'not-installed': self.t('brak instalacji', 'not installed'),
+            'no-device': self.t('brak obsługiwanego urządzenia', 'no supported device detected'),
+            'start-conditions': self.t('niespełnione warunki startu', 'start conditions unmet'),
+        }
+        return '\n'.join(
+            f"{discovery.CANDIDATES[key][self.lang=='en']} ({reasons[reason]})"
+            for key, reason in skipped.items()
+        )
     def activate_selected(self,*_):
         if not self.dirty(): self.activate(self.selected)
     def activate(self,name):
@@ -225,36 +220,60 @@ class Window(Gtk.ApplicationWindow):
         if p['services'] and not self.confirm(self.t('Zastosować zmiany usług?','Apply service changes?'),self.t('Zmiany mogą przerwać drukowanie, połączenia sieciowe, sesje zdalne i dostęp do urządzeń. Przy wyłączaniu sieci lub Bluetooth używaj lokalnej klawiatury i myszy. Nie wyłączaj połączenia używanego przez bramę sieciową.','Changes may interrupt printing, network connections, remote sessions and device access. Use a local keyboard and mouse when disabling networking or Bluetooth. Do not disconnect a gateway connection.')): return
         try:
             # Catch unavailable settings before requesting administrator authorization.
-            service_backend.plan(p, service_backend.ServiceBackend())
-            request = json.dumps({'power': p['power'], 'services': p['services']})
+            service_backend.prepare_activation(p, service_backend.ServiceBackend(), skip_unavailable=True)
+            request = json.dumps({'power': p['power'], 'services': p['services'], 'skip_unavailable': True})
             result = subprocess.run(
                 ['/usr/bin/pkexec', '/usr/lib/linux-mint-xfce-profile-manager/activate-helper', request],
                 capture_output=True, text=True,
             )
             if result.returncode:
                 raise RuntimeError(result.stderr.strip() or self.t('Anulowano autoryzację lub aktywacja nie powiodła się.','Authorization cancelled or activation failed.'))
+            skipped = json.loads(result.stdout)['skipped']
+            details = self.skipped_details(skipped)
             new = copy.deepcopy(self.data)
             new['last_power_profile'] = name
+            if skipped:
+                new['last_skipped_services'] = list(skipped)
+            else:
+                new.pop('last_skipped_services', None)
             saved = self.commit_data(new)
         except Exception as e:
             self.show_window(); self.message(self.t('Błąd aktywacji','Activation error'),str(e),Gtk.MessageType.ERROR); self.update_active_label(); return
-        self.refresh(); self.update_active_label(); self.status.set_text(self.t('Profil zastosowany.','Profile applied.') if saved else self.t('System zmieniony; zapis profilu nie powiódł się.','System changed; profile save failed.'))
+        self.refresh()
+        self.update_active_label()
+        if not saved:
+            self.status.set_text(self.t('System zmieniony; zapis profilu nie powiódł się.','System changed; profile save failed.'))
+        elif skipped:
+            title = self.t('Profil częściowo zastosowany. Pominięto:', 'Profile partially applied. Skipped:')
+            self.status.set_text(title)
+            self.message(title, details)
+        else:
+            self.status.set_text(self.t('Profil zastosowany.', 'Profile applied.'))
     def check_profile(self,*_):
         p={'power':self.power.get_active_id(),'services':self.draft}
         try:
-            b=service_backend.ServiceBackend(); changes=service_backend.plan(p,b); detail='\n'.join(c.key+': '+b.read(c.key)+' → '+c.value for c in changes); title=self.t('Wstępna kontrola zakończona','Preliminary check complete')
+            b = service_backend.ServiceBackend()
+            activation = service_backend.prepare_activation(p, b, skip_unavailable=True)
+            detail = '\n'.join(c.key+': '+b.read(c.key)+' → '+c.value for c in activation.changes)
+            if activation.skipped:
+                detail += '\n\n' + self.t('Do pominięcia:', 'Will be skipped:') + '\n' + self.skipped_details(activation.skipped)
+            title = self.t('Wstępna kontrola zakończona','Preliminary check complete')
         except Exception as e: title=self.t('Wymagana dalsza kontrola','Further review required'); detail=str(e)
         self.message(title,detail+'\n\n'+self.t('Test tylko do odczytu.','Read-only test.'))
     def delete_profile(self,*_):
         if not self.selected or not self.confirm(self.t('Usunąć profil?','Delete profile?'),self.selected): return
         new=copy.deepcopy(self.data); del new['profiles'][self.selected]
-        if new.get('last_power_profile')==self.selected: new.pop('last_power_profile',None)
+        if new.get('last_power_profile')==self.selected:
+            new.pop('last_power_profile',None)
+            new.pop('last_skipped_services',None)
         if self.commit_data(new): self.build(); self.update_tray()
     def save_profile(self,*_):
         name=self.name.get_text().strip(); power=self.power.get_active_id()
         if not power or not name or (name in self.data['profiles'] and name!=self.selected): self.status.set_text(self.t('Podaj unikalną nazwę i wybierz energię.','Enter a unique name and select power.')); return False
         new=copy.deepcopy(self.data)
-        if new.get('last_power_profile')==self.selected and self.dirty(): new.pop('last_power_profile',None)
+        if new.get('last_power_profile')==self.selected and self.dirty():
+            new.pop('last_power_profile',None)
+            new.pop('last_skipped_services',None)
         new['profiles'][name]={'power':power,'services':dict(self.draft)}
         if not self.commit_data(new): return False
         self.build(); self.profiles.set_active_id(name); self.update_tray(); return True

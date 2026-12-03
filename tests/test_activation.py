@@ -52,7 +52,7 @@ class ActivationTests(unittest.TestCase):
             patch("os.open", return_value=9) as opened,
             patch("os.close") as closed,
             patch("fcntl.flock", side_effect=lock_error) as locked,
-            patch("service_backend.activate", side_effect=lambda request: activate(request, backend)),
+            patch("service_backend.activate", side_effect=lambda request, **options: activate(request, backend, **options)),
             patch("service_backend.power_profiles", return_value=["balanced", "performance"]),
         ):
             self.opened, self.closed, self.locked = opened, closed, locked
@@ -110,9 +110,9 @@ class ActivationTests(unittest.TestCase):
                 profile = {"power": "balanced", "services": services}
                 window = Mock(data={"profiles": {"Example": profile}})
                 with (
-                    patch("service_backend.plan"),
+                    patch("service_backend.prepare_activation"),
                     patch("service_backend.activate") as direct_activation,
-                    patch("subprocess.run", return_value=SimpleNamespace(returncode=0)) as launch,
+                    patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout='{"skipped": {}}')) as launch,
                 ):
                     self.window_type.activate(window, "Example")
 
@@ -122,7 +122,7 @@ class ActivationTests(unittest.TestCase):
                     "/usr/bin/pkexec",
                     "/usr/lib/linux-mint-xfce-profile-manager/activate-helper",
                 ])
-                self.assertEqual(json.loads(args[2]), profile)
+                self.assertEqual(json.loads(args[2]), {**profile, "skip_unavailable": True})
                 direct_activation.assert_not_called()
                 window.commit_data.assert_called_once_with({
                     "profiles": {"Example": profile}, "last_power_profile": "Example",
@@ -133,7 +133,7 @@ class ActivationTests(unittest.TestCase):
         window = Mock(data={"profiles": {"Example": profile}, "last_power_profile": "Previous"})
         window.t.side_effect = lambda _pl, en: en
         with (
-            patch("service_backend.plan"),
+            patch("service_backend.prepare_activation"),
             patch("subprocess.run", return_value=SimpleNamespace(returncode=126, stderr="")),
         ):
             self.window_type.activate(window, "Example")
@@ -141,22 +141,44 @@ class ActivationTests(unittest.TestCase):
         self.assertEqual(window.data["last_power_profile"], "Previous")
         self.assertIn("Authorization cancelled", window.message.call_args.args[1])
 
+    def test_partial_success_keeps_saved_settings_and_reports_what_was_skipped(self):
+        profile = {"power": "balanced", "services": {"rsync.service": True}}
+        skipped = {"rsync.service": "start-conditions"}
+        window = Mock(data={"profiles": {"Example": profile}})
+        window.t.side_effect = lambda _pl, en: en
+        window.skipped_details.return_value = "Rsync server (start conditions unmet)"
+        result = SimpleNamespace(returncode=0, stdout=json.dumps({"skipped": skipped}))
+        with (
+            patch("service_backend.prepare_activation"),
+            patch("subprocess.run", return_value=result),
+        ):
+            self.window_type.activate(window, "Example")
 
-    def test_remove_unavailable_setting_only_edits_draft_after_confirmation(self):
-        window = Mock(
-            draft={"rsync.service": True, "cups.service": True},
-            last_units={"cups.service": "active"},
-            lang="en",
+        window.commit_data.assert_called_once_with({
+            "profiles": {"Example": profile},
+            "last_power_profile": "Example",
+            "last_skipped_services": ["rsync.service"],
+        })
+        window.message.assert_called_once_with(
+            "Profile partially applied. Skipped:", "Rsync server (start conditions unmet)",
         )
-        window.unavailable_settings.side_effect = lambda: self.window_type.unavailable_settings(window)
-        window.confirm.side_effect = [False, True]
 
-        self.window_type.remove_unavailable_settings(window)
-        self.assertEqual(window.draft, {"rsync.service": True, "cups.service": True})
-        self.window_type.remove_unavailable_settings(window)
-        self.assertEqual(window.draft, {"cups.service": True})
-        window.commit_data.assert_not_called()
-
+    def test_skipping_an_unavailable_service_does_not_prevent_rollback(self):
+        initial = {"power": "balanced", service_backend.CUPS: "inactive"}
+        backend = RecordedBackend(initial, fail_after_write=("power", "performance"))
+        backend.unavailable_reason = Mock(side_effect=lambda key, _value: (
+            "not-installed" if key == "rsync.service" else None
+        ))
+        profile = {
+            "power": "performance",
+            "services": {service_backend.CUPS: True, "rsync.service": True},
+            "skip_unavailable": True,
+        }
+        with self.assertRaises(TransactionError) as error:
+            self.invoke_helper(profile, backend)
+        self.assertEqual(error.exception.rollback_errors, ())
+        self.assertEqual(backend.state, initial)
+        self.assertNotIn("rsync.service", {key for key, _ in backend.writes})
 
 if __name__ == "__main__":
     unittest.main()

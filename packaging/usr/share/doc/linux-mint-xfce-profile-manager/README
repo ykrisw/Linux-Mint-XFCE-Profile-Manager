@@ -11,3 +11,5 @@ Preview 7: evaluate systemd start conditions and assertions during discovery and
 Preview 8: an inactive IIO Sensor Proxy requires a device tagged by udev as a supported sensor. The service becomes discoverable when udev detects such a device.
 
 Preview 9: inactive IPP-over-USB printing and Apple USB support are offered only when udev detects a compatible device. All hardware checks run during discovery and before starting a service.
+
+Preview 10: the application preserves profile settings for missing services and services with confirmed unmet start conditions or absent devices. Activation reports them as skipped. Connection errors and failed operations still abort activation. A partially applied profile is marked in the main window.

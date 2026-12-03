@@ -9,7 +9,7 @@ From a clean checkout of the desired commit, build the DEB and run the
 automated tests from the repository root:
 
 ```sh
-./packaging/build-deb.sh /tmp/Linux-Mint-XFCE-Profile-Manager_0.1.0-preview9_all.deb
+./packaging/build-deb.sh /tmp/Linux-Mint-XFCE-Profile-Manager_0.1.0-preview10_all.deb
 python3 -B -m unittest discover -s tests
 ```
 

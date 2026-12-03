@@ -16,9 +16,11 @@ def parse_profile(raw):
     if len(raw) > 8192:
         raise ValueError("Invalid request size")
     profile = json.loads(raw)
-    if type(profile) is not dict or set(profile) != {"power", "services"}:
+    if type(profile) is not dict or set(profile) - {"power", "services", "skip_unavailable"}:
         raise ValueError("Invalid request")
-    if profile["power"] not in MODES or not service_backend.supported(profile):
+    if type(profile.get("skip_unavailable", False)) is not bool:
+        raise ValueError("Invalid request")
+    if profile.get("power") not in MODES or not service_backend.supported(profile):
         raise ValueError("Unsupported request")
     return profile
 
@@ -33,7 +35,11 @@ def main():
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise RuntimeError("Another activation is running") from exc
-        service_backend.activate(profile)
+        if profile.get("skip_unavailable", False):
+            skipped = service_backend.activate(profile, skip_unavailable=True)
+            print(json.dumps({"skipped": skipped}))
+        else:
+            service_backend.activate(profile)
     finally:
         os.close(fd)
 

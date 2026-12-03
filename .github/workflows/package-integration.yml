@@ -44,17 +44,19 @@ jobs:
           helper="/usr/lib/$name/activate-helper"
           on="$(python3 -c 'import json,sys; print(json.dumps({"power":sys.argv[1],"services":{"rsync.service":True}}))' "$mode")"
           off="$(python3 -c 'import json,sys; print(json.dumps({"power":sys.argv[1],"services":{"rsync.service":False}}))' "$mode")"
+          desktop_on="$(python3 -c 'import json,sys; request=json.loads(sys.argv[1]); request["skip_unavailable"]=True; print(json.dumps(request))' "$on")"
           if sudo "$helper" "$on" >"${RUNNER_TEMP}/unconfigured-rsync.log" 2>&1; then
             echo "Expected the installed helper to reject unconfigured rsync" >&2
             exit 1
           fi
           cat "${RUNNER_TEMP}/unconfigured-rsync.log"
           grep -F 'Start conditions or assertions failed: rsync.service' "${RUNNER_TEMP}/unconfigured-rsync.log"
+          sudo "$helper" "$desktop_on" | python3 -c 'import json,sys; assert json.load(sys.stdin) == {"skipped": {"rsync.service": "start-conditions"}}'
           test "$(systemctl show -p ActiveState --value rsync.service)" = inactive
 
           printf 'address = 127.0.0.1\n' | sudo tee /etc/rsyncd.conf >/dev/null
           systemd-analyze --unit=rsync.service condition
-          sudo "$helper" "$on"
+          sudo "$helper" "$desktop_on" | python3 -c 'import json,sys; assert json.load(sys.stdin) == {"skipped": {}}'
           systemctl is-active rsync.service
           sudo "$helper" "$off"
           test "$(systemctl show -p ActiveState --value rsync.service)" = inactive

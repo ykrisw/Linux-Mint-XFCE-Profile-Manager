@@ -1,6 +1,7 @@
 """Verified printing pilot; runtime changes only."""
 import subprocess
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from discovery import CANDIDATES
 from power_backend import PowerBackend
@@ -89,6 +90,16 @@ def radio_write(key,value,lan=None):
 class MissingUnit(RuntimeError):
     pass
 
+class StartUnavailable(RuntimeError):
+    def __init__(self, reason, message):
+        self.reason = reason
+        super().__init__(message)
+
+@dataclass
+class ProfilePlan:
+    changes: list[Change]
+    skipped: dict[str, str]
+
 def read_unit(unit):
     result = subprocess.run(
         ["/usr/bin/systemctl", "show", "--property=LoadState,ActiveState,Type,CanStart,CanStop,Requires,Wants,Requisite,BindsTo,RequiredBy,WantedBy,BoundBy,ConsistsOf,TriggeredBy,After,Conflicts,ConflictedBy,PropagatesStopTo", "--", unit],
@@ -111,7 +122,7 @@ def require_supported_device(unit):
             return
         elif unit == "ipp-usb.service" and name == "E: ID_USB_INTERFACES" and ":070104:" in value:
             return
-    raise RuntimeError("No supported device detected by udev: " + unit)
+    raise StartUnavailable("no-device", "No supported device detected by udev: " + unit)
 
 def require_start_conditions(unit):
     if unit in DEVICE_BACKED:
@@ -119,7 +130,10 @@ def require_start_conditions(unit):
     try:
         cmd("/usr/bin/systemd-analyze", "--system", f"--unit={unit}", "condition", timeout=5)
     except RuntimeError as exc:
-        raise RuntimeError(f"Start conditions or assertions failed: {unit}\n{exc}") from exc
+        message = f"Start conditions or assertions failed: {unit}\n{exc}"
+        if {"Conditions failed.", "Asserts failed."}.intersection(str(exc).splitlines()):
+            raise StartUnavailable("start-conditions", message) from exc
+        raise RuntimeError(message) from exc
 
 class ServiceBackend(PowerBackend):
     def __init__(self):
@@ -138,6 +152,30 @@ class ServiceBackend(PowerBackend):
         if not states <= {"active", "inactive"}:
             raise RuntimeError("Unstable service state: " + key)
         return next(iter(states)) if len(states) == 1 else "mixed"
+
+    def unavailable_reason(self, key, desired):
+        # A connectivity failure must remain visible to the caller.
+        if key in SPECIAL:
+            return None
+        units = {}
+        missing = []
+        for unit in members(key):
+            try:
+                units[unit] = read_unit(unit)
+            except MissingUnit as exc:
+                missing.append(exc)
+        if not units:
+            return "not-installed"
+        if missing:
+            raise missing[0]
+        if desired == "active" and all(props.get("ActiveState") == "inactive" for props in units.values()):
+            for unit in units:
+                try:
+                    require_start_conditions(unit)
+                except StartUnavailable as exc:
+                    return exc.reason
+        return None
+
     def validate(self, key, value, planned=None):
         if key not in PILOT or value not in ("active", "inactive"):
             raise ValueError("Unsupported service operation")
@@ -212,14 +250,29 @@ class ServiceBackend(PowerBackend):
 def supported(profile):
     services = profile.get("services")
     return isinstance(services, dict) and all(k in PILOT and type(v) is bool for k,v in services.items())
-def plan(profile, backend):
+def prepare_activation(profile, backend, *, skip_unavailable=False):
     if not supported(profile):
         raise ValueError("Profile contains services outside the pilot")
     if profile.get("power") not in power_profiles():
         raise ValueError("Unavailable power profile")
     desired = {key: "active" if value else "inactive" for key,value in profile["services"].items()}
+    skipped = {}
+    if skip_unavailable:
+        for key, value in desired.items():
+            reason = backend.unavailable_reason(key, value)
+            if reason is not None:
+                skipped[key] = reason
+        for key in skipped:
+            del desired[key]
     if desired.get(CUPS) == "inactive":
-        if desired.get(BROWSED) == "active" or (BROWSED not in desired and backend.read(BROWSED) != "inactive"):
+        discovery_on = desired.get(BROWSED) == "active"
+        if BROWSED not in desired and skipped.get(BROWSED) != "not-installed":
+            try:
+                discovery_on = backend.read(BROWSED) != "inactive"
+            except MissingUnit:
+                if not skip_unavailable:
+                    raise
+        if discovery_on:
             raise ValueError("Switch off printer discovery explicitly before stopping CUPS")
     for key in desired:
         if backend.read(key) == "mixed":
@@ -256,10 +309,16 @@ def plan(profile, backend):
         if key in SPECIAL and desired[key]=="inactive":
             backend.validate(key, desired[key], planned)
             changes.append(Change(key, desired[key]))
-    return changes
-def activate(profile, backend=None):
+    return ProfilePlan(changes, skipped)
+
+def plan(profile, backend):
+    return prepare_activation(profile, backend).changes
+
+def activate(profile, backend=None, *, skip_unavailable=False):
     backend = backend or ServiceBackend()
-    return apply(plan(profile, backend), backend)
+    result = prepare_activation(profile, backend, skip_unavailable=skip_unavailable)
+    previous = apply(result.changes, backend)
+    return result.skipped if skip_unavailable else previous
 
 def available_services():
     result = {}
