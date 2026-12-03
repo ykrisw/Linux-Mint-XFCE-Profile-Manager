@@ -1,0 +1,21 @@
+# Zasady pracy nad projektem
+
+- Projekt: Linux Mint XFCE Profile Manager.
+- Autor: Krzysztof Wojciechowski.
+- Licencja: MIT.
+- Docelowy system: Linux Mint XFCE.
+- Rozmowy i raporty po polsku, interfejs aplikacji PL/EN.
+- Pracuj wyłącznie w gałęzi develop.
+- Nie rozpoczynaj projektu od nowa.
+- Zachowuj wszystkie zaakceptowane funkcje i wygląd aplikacji.
+- Przed zmianami analizuj istniejący kod.
+- Samodzielnie wykonuj testy automatyczne i diagnostykę tylko do odczytu.
+- Nie używaj sudo bez wyraźnej zgody użytkownika.
+- Nie instaluj dodatkowych pakietów bez zgody.
+- Nie zmieniaj konfiguracji sieci, zapory, USB, Bluetooth, Beszel ani niezwiązanych usług systemowych.
+- Rzeczywiste zmiany stanu usług i profili energetycznych wymagają wyraźnej zgody.
+- Nie restartuj komputera.
+- Nie wykonuj commitów, push, merge ani release bez zgody.
+- Nie zapisuj danych prywatnych, haseł ani tokenów w repozytorium.
+- Po zakończeniu zadania przedstaw zwięzły raport, maksymalnie 30 wierszy.
+- Nie deklaruj wykonania testów, których faktycznie nie przeprowadziłeś.
