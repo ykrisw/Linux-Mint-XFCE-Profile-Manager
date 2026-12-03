@@ -112,7 +112,7 @@ class Window(Gtk.Window):
         self.activate_button = activate
         activate.set_sensitive(False)
         activate.connect("clicked", self.activate_selected)
-        activate.set_tooltip_text(self.t("Test: energia i wykrywanie drukarek","Pilot: power and printer discovery"))
+        activate.set_tooltip_text(self.t("Test: energia i usługi drukowania","Pilot: power and printing services"))
         actions.pack_start(activate, True, True, 0)
         check = Gtk.Button(label=self.t("Sprawdź profil", "Check profile"))
         check.connect("clicked", self.check_profile)
@@ -434,8 +434,8 @@ class Window(Gtk.Window):
         backend = PowerBackend()
         try:
             if profile["services"]:
-                dialog = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.OK_CANCEL, text=self.t("Zmienić stan wykrywania drukarek?","Change printer discovery state?"))
-                dialog.format_secondary_text(self.t("Zmiana dotyczy bieżącej sesji. Może zmienić dostępność drukarek sieciowych.","Runtime change only. Network printer availability may change."))
+                dialog = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.OK_CANCEL, text=self.t("Zmienić stan usług drukowania?","Change printing services state?"))
+                dialog.format_secondary_text(self.t("Zmiana dotyczy bieżącej sesji. Może przerwać drukowanie lub wykrywanie drukarek. Przed zatwierdzeniem zakończ zadania drukowania.","Runtime change only. Printing or printer discovery may be interrupted. Finish print jobs before confirming."))
                 answer = dialog.run()
                 dialog.destroy()
                 if answer != Gtk.ResponseType.OK:
