@@ -37,3 +37,7 @@ USB is automatically restored if it is needed for essential input.
 
 Preview 17 prevents Avahi from being restarted while a profile has it turned
 off. The setting survives reboot and is released when a profile turns Avahi on.
+
+Preview 18 saves displayed, manageable settings even when their switches
+were not changed. Existing profiles retain their saved settings until
+they are saved again. Check Profile shows settings missing from a profile.

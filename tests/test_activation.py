@@ -130,6 +130,46 @@ class ActivationTests(unittest.TestCase):
                     "profiles": {"Example": profile}, "last_power_profile": "Example",
                 })
 
+    def test_save_records_visible_wifi_even_when_its_switch_was_untouched(self):
+        name = "Full power"
+        window = Mock(
+            selected=name,
+            data={
+                "profiles": {name: {"power": "performance", "services": {"rsync.service": True}}},
+                "last_power_profile": name,
+                "last_skipped_services": ["rsync.service"],
+            },
+            switch_baseline={"wifi-radio": True, "bluetooth-radio": True, "usb-connections": True},
+            draft={"bluetooth-radio": False, "rsync.service": True},
+        )
+        window.name.get_text.return_value = name
+        window.power.get_active_id.return_value = "performance"
+        window.dirty.return_value = False
+
+        self.assertTrue(self.window_type.save_profile(window))
+        window.commit_data.assert_called_once_with({
+            "profiles": {name: {"power": "performance", "services": {
+                "wifi-radio": True, "bluetooth-radio": False, "usb-connections": True, "rsync.service": True,
+            }}},
+        })
+
+    def test_resaved_profile_plans_wifi_on_after_another_profile_turns_it_off(self):
+        name = "Full power"
+        window = Mock(
+            selected=name,
+            data={"profiles": {name: {"power": "balanced", "services": {}}}},
+            switch_baseline={"wifi-radio": True},
+            draft={},
+        )
+        window.name.get_text.return_value = name
+        window.power.get_active_id.return_value = "balanced"
+        self.assertTrue(self.window_type.save_profile(window))
+        profile = window.commit_data.call_args.args[0]["profiles"][name]
+        backend = RecordedBackend({"wifi-radio": "inactive", "power": "power-saver"})
+        with patch("service_backend.power_profiles", return_value=["balanced"]):
+            service_backend.activate(profile, backend)
+        self.assertEqual(backend.state, {"wifi-radio": "active", "power": "balanced"})
+
     def test_password_protects_activation_before_any_system_call(self):
         profile = {"power": "balanced", "services": {}}
         for approved in (False, True):

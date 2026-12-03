@@ -9,7 +9,7 @@ From a clean checkout of the desired commit, build the DEB and run the
 automated tests from the repository root:
 
 ```sh
-./packaging/build-deb.sh /tmp/Linux-Mint-XFCE-Profile-Manager_0.1.0-preview17_all.deb
+./packaging/build-deb.sh /tmp/Linux-Mint-XFCE-Profile-Manager_0.1.0-preview18_all.deb
 python3 -B -m unittest discover -s tests
 ```
 
@@ -54,3 +54,9 @@ and D-Bus activation from racing with the stop request. The Avahi block
 persists across reboot and is removed when a profile explicitly enables
 Avahi. Removing the application also removes its Avahi block. Existing
 administrator-created masks and local unit replacements are kept.
+
+Preview 18 saves all displayed settings that the application can manage,
+including untouched switches. Explicit choices and saved values for
+temporarily unavailable services are preserved. Old profiles retain their
+stored fields until saved again. The profile check lists displayed controls
+whose settings are not yet included in the selected profile.

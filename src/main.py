@@ -109,7 +109,7 @@ class Window(Gtk.ApplicationWindow):
         password_toggle.set_active(profile_password.KEY in self.data)
         self.password_toggle_handler = password_toggle.connect('toggled', self.set_password_protection)
         prefs.pack_start(password_toggle, False, False, 0)
-        about=Gtk.Label(label='Linux Mint XFCE Profile Manager\n'+self.t('Autor','Author')+': Krzysztof Wojciechowski\nMIT\n0.1.0 preview 17'); tabs.append_page(about,Gtk.Label(label=self.t('O programie','About')))
+        about=Gtk.Label(label='Linux Mint XFCE Profile Manager\n'+self.t('Autor','Author')+': Krzysztof Wojciechowski\nMIT\n0.1.0 preview 18'); tabs.append_page(about,Gtk.Label(label=self.t('O programie','About')))
         self.profiles.set_active(0); self.loading=False; self.load_profile(''); self.show_all(); self.update_dirty(); self.update_active_label()
     def autostart_path(self): return storage.PATH.parent.parent/'autostart/linux-mint-xfce-profile-manager.desktop'
     def set_autostart(self,w):
@@ -253,6 +253,10 @@ class Window(Gtk.ApplicationWindow):
         except Exception as e: self.status.set_text(self.t('Błąd odczytu: ','Discovery error: ')+str(e)); return
         if automatic and units==self.last_units: return
         self.last_units=units
+        self.switch_baseline = {
+            unit: state == 'active' for unit, state in units.items()
+            if unit in service_backend.PILOT and state in ('active', 'inactive')
+        }
         for child in self.services.get_children(): self.services.remove(child)
         for unit,state in units.items():
             row=Gtk.Box(spacing=10); label=Gtk.Label(label=discovery.CANDIDATES[unit][self.lang=='en'],xalign=0); row.pack_start(label,True,True,0)
@@ -267,10 +271,14 @@ class Window(Gtk.ApplicationWindow):
             if unit not in service_backend.PILOT and state in ('active','inactive'): text += self.t(' · odczyt',' · read-only')
             status.set_markup('<span foreground="'+color+'">'+GLib.markup_escape_text(text)+'</span>'); row.pack_start(status,False,False,0)
             switch=Gtk.Switch()
-            if unit not in self.draft: self.switch_baseline[unit]=state=='active'
             switch.set_active(self.draft.get(unit,state=='active')); switch.set_sensitive(state in ('active','inactive') and unit in service_backend.PILOT)
             if state in ('not-installed','masked','unknown'): switch.set_tooltip_text(self.t('Usługa niedostępna','Service unavailable'))
             elif unit not in service_backend.PILOT: switch.set_tooltip_text(self.t('Tylko odczyt — niezweryfikowana usługa','Read-only — service not validated'))
+            elif unit in self.switch_baseline and unit not in self.draft:
+                switch.set_tooltip_text(self.t(
+                    'Ustawienie nie jest jeszcze zapisane w profilu. Zapisz profil, aby je uwzględnić.',
+                    'This setting is not yet saved in the profile. Save the profile to include it.',
+                ))
             switch.connect('notify::active',self.switch_changed,unit); row.pack_start(switch,False,False,0); self.services.pack_start(row,False,False,0)
         self.services.show_all()
     def auto_refresh(self):
@@ -478,6 +486,13 @@ class Window(Gtk.ApplicationWindow):
             detail = '\n'.join(c.key+': '+b.read(c.key)+' → '+c.value for c in activation.changes)
             if activation.skipped:
                 detail += '\n\n' + self.t('Do pominięcia:', 'Will be skipped:') + '\n' + self.skipped_details(activation.skipped)
+            not_saved = self.switch_baseline.keys() - self.draft.keys()
+            if not_saved:
+                labels = sorted(discovery.CANDIDATES[unit][self.lang == 'en'] for unit in not_saved)
+                detail += '\n\n' + self.t(
+                    'Ustawienia jeszcze niezapisane w profilu:',
+                    'Settings not yet saved in the profile:',
+                ) + '\n' + ', '.join(labels)
             title = self.t('Wstępna kontrola zakończona','Preliminary check complete')
         except UsbInputSafetyError as exc:
             title = self.t('Nie można wyłączyć USB', 'USB cannot be turned off')
@@ -497,11 +512,12 @@ class Window(Gtk.ApplicationWindow):
     def save_profile(self,*_):
         name=self.name.get_text().strip(); power=self.power.get_active_id()
         if not power or not name or (name in self.data['profiles'] and name!=self.selected): self.status.set_text(self.t('Podaj unikalną nazwę i wybierz energię.','Enter a unique name and select power.')); return False
-        new=copy.deepcopy(self.data)
-        if new.get('last_power_profile')==self.selected and self.dirty():
-            new.pop('last_power_profile',None)
-            new.pop('last_skipped_services',None)
-        new['profiles'][name]={'power':power,'services':dict(self.draft)}
+        new = copy.deepcopy(self.data)
+        profile = {'power': power, 'services': {**self.switch_baseline, **self.draft}}
+        if new.get('last_power_profile') == self.selected and new['profiles'].get(name) != profile:
+            new.pop('last_power_profile', None)
+            new.pop('last_skipped_services', None)
+        new['profiles'][name] = profile
         if not self.commit_data(new): return False
         self.build(); self.profiles.set_active_id(name); self.update_tray(); return True
     def update_tray(self):
