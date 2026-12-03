@@ -24,3 +24,8 @@ Preview 14: adds startup recovery for registered USB port blocks. It restores
 these ports before login when a built-in keyboard or built-in touch control
 (touchpad or touchscreen) is missing. This version does not add USB settings
 to the profile editor or create USB port blocks.
+
+Preview 15: optionally protect profile activation in the window and system
+tray with a profile password. Turning off protection requires the same
+password. The verifier is salted and stored in the current user's
+configuration. System administrator authorization is still required.

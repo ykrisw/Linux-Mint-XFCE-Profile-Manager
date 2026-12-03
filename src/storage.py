@@ -2,6 +2,9 @@ import json
 import os
 import tempfile
 from pathlib import Path
+
+import profile_password
+
 PATH = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "linux-mint-xfce-profile-manager" / "profiles.json"
 def load():
     if not PATH.exists():
@@ -9,6 +12,8 @@ def load():
     data = json.loads(PATH.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("profiles"), dict):
         raise ValueError("Invalid configuration")
+    if profile_password.KEY in data and not profile_password.valid_verifier(data[profile_password.KEY]):
+        raise ValueError("Nieprawidłowy zapis hasła profili / Invalid profile password record")
     for name, p in data["profiles"].items():
         if not isinstance(name, str) or not isinstance(p, dict) or p.get("power") not in ("performance", "balanced", "power-saver") or not isinstance(p.get("services"), dict) or any(type(v) is not bool for v in p["services"].values()):
             raise ValueError("Invalid profile: " + str(name))

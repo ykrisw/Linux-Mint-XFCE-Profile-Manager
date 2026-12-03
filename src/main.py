@@ -12,7 +12,7 @@ try:
     from gi.repository import AyatanaAppIndicator3 as Indicator
 except (ImportError, ValueError):
     Indicator = None
-import discovery, storage, service_backend
+import discovery, profile_password, storage, service_backend
 from input_safety import InputSafetyError
 from power_backend import PowerBackend
 
@@ -101,7 +101,13 @@ class Window(Gtk.ApplicationWindow):
         languages=Gtk.ComboBoxText(); languages.append('pl','Polski'); languages.append('en','English'); languages.set_active_id(self.lang); languages.connect('changed',lambda w:self.preference('language',w.get_active_id())); prefs.pack_start(languages,False,False,0)
         tray=Gtk.CheckButton(label=self.t('Wyświetl ikonę obok zegara','Show system tray icon')); tray.set_active(self.data.get('tray',False)); tray.connect('toggled',lambda w:self.preference('tray',w.get_active())); prefs.pack_start(tray,False,False,0)
         autostart=Gtk.CheckButton(label=self.t('Uruchamiaj aplikację po zalogowaniu','Start application at login')); autostart.set_active(self.autostart_path().is_file()); autostart.connect('toggled',self.set_autostart); prefs.pack_start(autostart,False,False,0)
-        about=Gtk.Label(label='Linux Mint XFCE Profile Manager\n'+self.t('Autor','Author')+': Krzysztof Wojciechowski\nMIT\n0.1.0 preview 13'); tabs.append_page(about,Gtk.Label(label=self.t('O programie','About')))
+        password_toggle = Gtk.CheckButton(
+            label=self.t('Chroń zmianę profilu hasłem', 'Require a password to apply profiles'),
+        )
+        password_toggle.set_active(profile_password.KEY in self.data)
+        self.password_toggle_handler = password_toggle.connect('toggled', self.set_password_protection)
+        prefs.pack_start(password_toggle, False, False, 0)
+        about=Gtk.Label(label='Linux Mint XFCE Profile Manager\n'+self.t('Autor','Author')+': Krzysztof Wojciechowski\nMIT\n0.1.0 preview 15'); tabs.append_page(about,Gtk.Label(label=self.t('O programie','About')))
         self.profiles.set_active(0); self.loading=False; self.load_profile(''); self.show_all(); self.update_dirty(); self.update_active_label()
     def autostart_path(self): return storage.PATH.parent.parent/'autostart/linux-mint-xfce-profile-manager.desktop'
     def set_autostart(self,w):
@@ -111,6 +117,78 @@ class Window(Gtk.ApplicationWindow):
                 p.parent.mkdir(parents=True,exist_ok=True); p.write_text('[Desktop Entry]\nType=Application\nName=Linux Mint XFCE Profile Manager\nExec=linux-mint-xfce-profile-manager\nTerminal=false\n',encoding='utf-8')
             else: p.unlink(missing_ok=True)
         except OSError as e: self.message(self.t('Błąd autostartu','Autostart error'),str(e),Gtk.MessageType.ERROR)
+    def ask_profile_password(self, title, *, setup=False):
+        dialog = Gtk.Dialog(title=title, transient_for=self, modal=True, destroy_with_parent=True)
+        dialog.add_button(self.t('Anuluj', 'Cancel'), Gtk.ResponseType.CANCEL)
+        dialog.add_button(self.t('OK', 'OK'), Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        content = dialog.get_content_area()
+        content.set_border_width(12)
+        content.set_spacing(8)
+        labels = [self.t('Hasło profili', 'Profile password')]
+        if setup:
+            labels.append(self.t('Powtórz hasło', 'Confirm password'))
+        entries = []
+        for label in labels:
+            entry = Gtk.Entry(visibility=False, max_length=profile_password.MAX_LENGTH)
+            entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+            prompt = Gtk.Label(xalign=0, use_underline=True, label=label)
+            prompt.set_mnemonic_widget(entry)
+            content.pack_start(prompt, False, False, 0)
+            content.pack_start(entry, False, False, 0)
+            entries.append(entry)
+        entries[-1].set_activates_default(True)
+        if setup:
+            entries[0].connect('activate', lambda _entry: entries[1].grab_focus())
+        dialog.show_all()
+        entries[0].grab_focus()
+        try:
+            if dialog.run() != Gtk.ResponseType.OK:
+                return None
+            return tuple(entry.get_text() for entry in entries)
+        finally:
+            for entry in entries:
+                entry.set_text('')
+            dialog.destroy()
+
+    def confirm_profile_password(self, title):
+        entered = self.ask_profile_password(title)
+        if entered is None:
+            return False
+        if profile_password.verify(entered[0], self.data[profile_password.KEY]):
+            return True
+        self.message(self.t('Nieprawidłowe hasło', 'Incorrect password'),
+                     self.t('Spróbuj ponownie.', 'Try again.'), Gtk.MessageType.WARNING)
+        return False
+
+    def set_password_protection(self, toggle):
+        key = profile_password.KEY
+        try:
+            if toggle.get_active():
+                entered = self.ask_profile_password(self.t('Ustaw hasło profili', 'Set profile password'), setup=True)
+                if entered is None:
+                    return
+                if not entered[0].strip() or entered[0] != entered[1]:
+                    self.message(self.t('Sprawdź hasło', 'Check your password'),
+                                 self.t('Wpisz to samo niepuste hasło w obu polach.',
+                                        'Enter the same non-empty password in both fields.'), Gtk.MessageType.WARNING)
+                    return
+                new = copy.deepcopy(self.data)
+                new[key] = profile_password.create(entered[0])
+            else:
+                if not self.confirm_profile_password(self.t('Podaj hasło, aby wyłączyć blokadę',
+                                                             'Enter the password to turn off protection')):
+                    return
+                new = copy.deepcopy(self.data)
+                del new[key]
+            self.commit_data(new)
+        finally:
+            toggle.handler_block(self.password_toggle_handler)
+            try:
+                toggle.set_active(key in self.data)
+            finally:
+                toggle.handler_unblock(self.password_toggle_handler)
+
     def preference(self,key,value):
         if self.loading: return
         new=copy.deepcopy(self.data); new[key]=value
@@ -233,6 +311,10 @@ class Window(Gtk.ApplicationWindow):
         if not self.can_activate(name): return
         p=self.data['profiles'][name]
         try:
+            if profile_password.KEY in self.data and not self.confirm_profile_password(
+                self.t('Podaj hasło, aby aktywować profil', 'Enter the password to apply the profile'),
+            ):
+                return
             # Catch unavailable settings before requesting administrator authorization.
             backend = service_backend.ServiceBackend()
             service_backend.prepare_activation(p, backend, skip_unavailable=True)
@@ -244,8 +326,8 @@ class Window(Gtk.ApplicationWindow):
                                                 'If this computer provides internet access to other devices, check that they have another connection.')
                 if p['services'].get('bluetooth-radio') is False and backend.read('bluetooth-radio') == 'active':
                     if any(device.bus in {'bluetooth', 'unknown'} for device in backend.input_devices()):
-                        details += '\n\n' + self.t('Po podaniu hasła naciśnij klawisz i porusz myszą lub dotknij ekranu, używając urządzeń bez Bluetooth. Masz na to 12 sekund.',
-                                                    'After entering your password, press a key and move the pointer or touch the screen using devices that do not use Bluetooth. You have 12 seconds.')
+                        details += '\n\n' + self.t('Po podaniu hasła administratora naciśnij klawisz i porusz myszą lub dotknij ekranu, używając urządzeń bez Bluetooth. Masz na to 12 sekund.',
+                                                    'After entering the administrator password, press a key and move the pointer or touch the screen using devices that do not use Bluetooth. You have 12 seconds.')
                 if not self.confirm(self.t('Zastosować profil?', 'Apply profile?'), details):
                     return
             request = json.dumps({'power': p['power'], 'services': p['services'], 'skip_unavailable': True})

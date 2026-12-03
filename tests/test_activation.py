@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
 
+import profile_password
 import service_backend
 from input_safety import InputSafetyError
 from transaction import MemoryBackend, TransactionError
@@ -128,6 +129,60 @@ class ActivationTests(unittest.TestCase):
                 window.commit_data.assert_called_once_with({
                     "profiles": {"Example": profile}, "last_power_profile": "Example",
                 })
+
+    def test_password_protects_activation_before_any_system_call(self):
+        profile = {"power": "balanced", "services": {}}
+        for approved in (False, True):
+            with self.subTest(approved=approved):
+                window = Mock(data={"profiles": {"Example": profile}, profile_password.KEY: object()})
+                window.confirm_profile_password.return_value = approved
+                with (
+                    patch("service_backend.prepare_activation") as prepare,
+                    patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout='{"skipped": {}}')) as launch,
+                ):
+                    self.window_type.activate(window, "Example")
+                window.confirm_profile_password.assert_called_once()
+                self.assertEqual(prepare.call_count, int(approved))
+                self.assertEqual(launch.call_count, int(approved))
+                if approved:
+                    self.assertEqual(json.loads(launch.call_args.args[0][2]), {**profile, "skip_unavailable": True})
+
+    def test_cancelled_or_wrong_password_cannot_disable_protection(self):
+        verifier = profile_password.create("test credential")
+        for entered in (None, ("different",), ("test credential",)):
+            with self.subTest(entered=entered):
+                data = {"profiles": {}, profile_password.KEY: verifier}
+                window = Mock(data=data)
+                window.ask_profile_password.return_value = entered
+                window.confirm_profile_password.side_effect = (
+                    lambda title: self.window_type.confirm_profile_password(window, title)
+                )
+                window.commit_data.side_effect = lambda updated: setattr(window, "data", updated) or True
+                toggle = Mock()
+                toggle.get_active.return_value = False
+                self.window_type.set_password_protection(window, toggle)
+                if entered == ("test credential",):
+                    window.commit_data.assert_called_once_with({"profiles": {}})
+                    toggle.set_active.assert_called_once_with(False)
+                else:
+                    window.commit_data.assert_not_called()
+                    toggle.set_active.assert_called_once_with(True)
+
+    def test_enabling_password_requires_a_matching_confirmation(self):
+        for entered in (None, ("test credential", "different"), ("", ""), ("test credential", "test credential")):
+            with self.subTest(entered=entered):
+                window = Mock(data={"profiles": {}})
+                window.ask_profile_password.return_value = entered
+                window.commit_data.side_effect = lambda updated: setattr(window, "data", updated) or True
+                toggle = Mock()
+                toggle.get_active.return_value = True
+                self.window_type.set_password_protection(window, toggle)
+                if entered == ("test credential", "test credential"):
+                    self.assertTrue(profile_password.verify(entered[0], window.data[profile_password.KEY]))
+                    toggle.set_active.assert_called_once_with(True)
+                else:
+                    window.commit_data.assert_not_called()
+                    toggle.set_active.assert_called_once_with(False)
 
     def test_window_keeps_saved_state_when_authorization_is_denied(self):
         profile = {"power": "balanced", "services": {}}
