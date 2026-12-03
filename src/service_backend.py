@@ -1,40 +1,126 @@
-"""First service pilot: runtime start/stop only, no enable/disable or masking."""
+"""Verified printing pilot; runtime changes only."""
 import subprocess
+import re
+from pathlib import Path
+from discovery import CANDIDATES
 from power_backend import PowerBackend
 from discovery import power_profiles
 from transaction import Change, apply
-
 CUPS = "cups.service"
 BROWSED = "cups-browsed.service"
 GROUP = (CUPS, "cups.socket", "cups.path")
-PILOT = frozenset({BROWSED, CUPS})
-
+SPECIAL = frozenset({'wifi-radio','bluetooth-radio','lan-connection'})
+# Catalog keys are fixed; templates and arbitrary units are never accepted.
+PILOT = frozenset(CANDIDATES)
+GROUPS = {CUPS: GROUP, 'avahi-daemon.service': ('avahi-daemon.service','avahi-daemon.socket'),
+          'pcscd.service': ('pcscd.service','pcscd.socket'), 'gpsd.service': ('gpsd.service','gpsd.socket'),
+          'docker.service': ('docker.service','docker.socket')}
 def members(key):
-    return GROUP if key == CUPS else (key,)
+    return GROUPS.get(key,(key,))
+def cmd(*args):
+    r = subprocess.run(args,capture_output=True,text=True,timeout=30,env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LANG':'C.UTF-8','LC_ALL':'C.UTF-8'})
+    if r.returncode: raise RuntimeError(r.stderr.strip() or 'Operation refused')
+    return r.stdout.strip()
+def nm(*args): return cmd('/usr/bin/nmcli','--wait','15',*args)
+def lan_state(device, uuid=None):
+    # Numeric NetworkManager states are independent of translated state names.
+    raw = nm('-g','GENERAL.STATE','device','show',device).split()
+    if not raw or not raw[0].isdigit():
+        raise RuntimeError('Cannot read Ethernet device state: ' + device)
+    state = int(raw[0])
+    if state == 100:
+        if uuid is not None:
+            active=nm('-t','-e','no','-f','UUID,DEVICE','connection','show','--active').splitlines()
+            if uuid+':'+device not in active:
+                raise RuntimeError('Active Ethernet connection does not match the saved profile')
+        return 'connected'
+    if state in (20, 30):
+        return 'disconnected'
+    raise RuntimeError('Ethernet device is unmanaged or changing state: ' + device)
+
+def lan_device():
+    # Identify hardware separately from connection state, and retain the saved UUID.
+    # A disconnected/unavailable device can still be selected for reconnection.
+    devices=[]
+    for line in nm('-t','-e','no','-f','DEVICE,TYPE,STATE','device','status').splitlines():
+        parts=line.split(':',2)
+        if len(parts)==3 and parts[1]=='ethernet' and parts[2] not in ('unmanaged','unknown') and re.fullmatch(r'[A-Za-z0-9_.-]+',parts[0]) and not parts[0].startswith('-'):
+            devices.append(parts[0])
+    profiles=[line.split(':',1)[0] for line in nm('-t','-f','UUID,TYPE','connection','show').splitlines() if line.endswith(':802-3-ethernet') or line.endswith(':ethernet')]
+    if len(profiles)!=1 or not re.fullmatch(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}',profiles[0]):
+        raise RuntimeError('LAN requires one existing Ethernet profile')
+    uuid=profiles[0]
+    binding=nm('-g','connection.interface-name','connection','show','uuid',uuid)
+    if binding and binding!='--':
+        devices=[device for device in devices if device==binding]
+    if len(devices)!=1:
+        raise RuntimeError('LAN requires one unambiguous managed Ethernet device')
+    device=devices[0]
+    state=lan_state(device,uuid)
+    return device,state,uuid
+
+def bt_state():
+    radios=[x for x in Path('/sys/class/rfkill').glob('rfkill*') if (x/'type').read_text().strip()=='bluetooth']
+    if not radios or any((x/'hard').read_text().strip()!='0' for x in radios): raise RuntimeError('Bluetooth radio unavailable or hard blocked')
+    states={(x/'soft').read_text().strip() for x in radios}
+    if states=={'0'}: return 'active'
+    if states=={'1'}: return 'inactive'
+    raise RuntimeError('Mixed Bluetooth radio state')
+def radio_read(key, lan=None):
+    if key=='bluetooth-radio':
+        if not Path('/usr/sbin/rfkill').is_file(): raise RuntimeError('rfkill unavailable')
+        return bt_state()
+    if key=='lan-connection': return 'active' if (lan_state(lan[0],lan[2]) if lan else lan_device()[1])=='connected' else 'inactive'
+    if not any(line.endswith(':wifi') for line in nm('-t','-f','DEVICE,TYPE','device','status').splitlines()): raise RuntimeError('No Wi-Fi device')
+    value=nm('radio','wifi')
+    if value not in ('enabled','disabled'): raise RuntimeError('Wi-Fi unavailable')
+    return 'active' if value=='enabled' else 'inactive'
+def radio_write(key,value,lan=None):
+    on=value=='active'
+    if key=='wifi-radio': nm('radio','wifi','on' if on else 'off')
+    elif key=='bluetooth-radio': cmd('/usr/sbin/rfkill','unblock' if on else 'block','bluetooth')
+    elif key=='lan-connection':
+        device,_,uuid=lan or lan_device()
+        if on: nm('connection','up','uuid',uuid,'ifname',device)
+        else: nm('device','disconnect',device)
+    else: raise ValueError('Unsupported radio')
+
+class MissingUnit(RuntimeError):
+    pass
 
 def read_unit(unit):
     result = subprocess.run(
-        ["/usr/bin/systemctl", "show", "--property=LoadState,ActiveState,CanStart,CanStop,Requires,Wants,Requisite,BindsTo,RequiredBy,WantedBy,BoundBy,ConsistsOf,TriggeredBy,Conflicts,ConflictedBy,PropagatesStopTo", "--", unit],
+        ["/usr/bin/systemctl", "show", "--property=LoadState,ActiveState,CanStart,CanStop,Requires,Wants,Requisite,BindsTo,RequiredBy,WantedBy,BoundBy,ConsistsOf,TriggeredBy,After,Conflicts,ConflictedBy,PropagatesStopTo", "--", unit],
         capture_output=True, text=True, timeout=10)
     props = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    if props.get("LoadState") == "not-found":
+        raise MissingUnit("Unit not installed: " + unit)
     if result.returncode or props.get("LoadState") != "loaded":
         raise RuntimeError("Cannot inspect: " + unit)
     return props
-
 class ServiceBackend(PowerBackend):
+    def __init__(self):
+        self.lan = None
+    def lan_target(self):
+        if self.lan is None:
+            self.lan = lan_device()
+        return self.lan
     def read(self, key):
         if key == "power":
             return super().read(key)
         if key not in PILOT:
             raise ValueError("Unsupported service")
+        if key in SPECIAL: return radio_read(key, self.lan_target() if key=="lan-connection" else None)
         states = {read_unit(unit).get("ActiveState") for unit in members(key)}
         if not states <= {"active", "inactive"}:
             raise RuntimeError("Unstable service state: " + key)
         return next(iter(states)) if len(states) == 1 else "mixed"
-
     def validate(self, key, value, planned=None):
         if key not in PILOT or value not in ("active", "inactive"):
             raise ValueError("Unsupported service operation")
+        if key in SPECIAL:
+            self.read(key)
+            return
         planned = planned or {}
         group = set(members(key))
         for unit in members(key):
@@ -48,63 +134,109 @@ class ServiceBackend(PowerBackend):
             if value == "active":
                 for field in ("Requires", "Wants", "Requisite", "BindsTo"):
                     for dep in props.get(field, "").split():
-                        if dep in group:
+                        if planned.get(dep) == "inactive":
+                            raise RuntimeError("Dependency scheduled off: " + dep)
+                        if dep in group or planned.get(dep) == "active":
                             continue
-                        if planned.get(dep) == "active":
-                            continue
-                        if read_unit(dep).get("ActiveState") != "active":
+                        try:
+                            dependency = read_unit(dep)
+                        except MissingUnit:
+                            # Wants is a weak dependency; an absent optional unit
+                            # (e.g. tmp.mount for PrivateTmp) does not block start.
+                            if field == "Wants":
+                                continue
+                            raise
+                        if dependency.get("ActiveState") != "active":
                             raise RuntimeError("Dependency not active: " + dep)
                 for field in ("Conflicts", "ConflictedBy"):
                     for dep in props.get(field, "").split():
                         if dep == "shutdown.target":
                             continue
-                        if read_unit(dep).get("ActiveState") != "inactive":
+                        try:
+                            conflict = read_unit(dep)
+                        except MissingUnit:
+                            continue
+                        if conflict.get("ActiveState") != "inactive":
                             raise RuntimeError("Conflicting unit: " + dep)
             else:
                 for field in ("RequiredBy", "WantedBy", "BoundBy", "ConsistsOf", "TriggeredBy", "PropagatesStopTo"):
                     for dep in props.get(field, "").split():
                         if dep in group:
                             continue
-                        if field == "WantedBy" and dep in ("multi-user.target", "printer.target", "sockets.target", "paths.target"):
+                        if field == "WantedBy" and dep in ("multi-user.target", "printer.target", "sockets.target", "paths.target", "timers.target", "graphical.target"):
                             continue
-                        if dep == BROWSED and key == CUPS and (planned.get(dep) == "inactive" or self.read(dep) == "inactive"):
+                        if planned.get(dep) == "inactive" or (dep == BROWSED and key == CUPS and self.read(dep) == "inactive"):
                             continue
                         raise RuntimeError("Dependent unit requires review: " + dep)
-
     def write(self, key, value):
         if key == "power":
             return super().write(key, value)
         self.validate(key, value)
-        result = subprocess.run(
-            ["/usr/bin/systemctl", "--no-ask-password", "--job-mode=fail", "start" if value == "active" else "stop", *members(key)],
-            capture_output=True, text=True)
+        if key in SPECIAL: return radio_write(key,value,self.lan_target() if key=="lan-connection" else None)
+        result = subprocess.run(["/usr/bin/systemctl", "--no-ask-password", "--job-mode=fail", "start" if value == "active" else "stop", "--", *members(key)], capture_output=True, text=True, timeout=120)
         if result.returncode:
             raise RuntimeError(result.stderr.strip() or "Service operation refused")
-
 def supported(profile):
     services = profile.get("services")
     return isinstance(services, dict) and all(k in PILOT and type(v) is bool for k,v in services.items())
-
-def activate(profile, backend=None):
+def plan(profile, backend):
     if not supported(profile):
         raise ValueError("Profile contains services outside the pilot")
     if profile.get("power") not in power_profiles():
         raise ValueError("Unavailable power profile")
-    backend = backend or ServiceBackend()
     desired = {key: "active" if value else "inactive" for key,value in profile["services"].items()}
     if desired.get(CUPS) == "inactive":
         if desired.get(BROWSED) == "active" or (BROWSED not in desired and backend.read(BROWSED) != "inactive"):
             raise ValueError("Switch off printer discovery explicitly before stopping CUPS")
-    if desired.get(BROWSED) == "active" and desired.get(CUPS) == "inactive":
-        raise ValueError("Printer discovery requires CUPS")
-    if CUPS in desired and backend.read(CUPS) == "mixed":
-        raise RuntimeError("Mixed CUPS state; refusing group operation")
-    order = ([BROWSED] if desired.get(BROWSED) == "inactive" else []) + ([CUPS] if CUPS in desired else []) + ([BROWSED] if desired.get(BROWSED) == "active" else [])
+    for key in desired:
+        if backend.read(key) == "mixed":
+            raise RuntimeError("Mixed service state; refusing group operation: " + key)
+    # Stop dependents before requirements, start requirements before dependents.
     planned = dict(desired)
-    if CUPS in desired:
-        planned.update({unit: desired[CUPS] for unit in GROUP})
+    for key,value in desired.items():
+        if key not in SPECIAL:
+            for unit in members(key): planned[unit]=value
+    order=[]
+    for value in ('inactive','active'):
+        pending=[k for k,v in desired.items() if v==value and k not in SPECIAL]
+        dependencies={k:set() for k in pending}
+        for k in pending:
+            for unit in members(k):
+                props=read_unit(unit) if isinstance(backend,ServiceBackend) else {}
+                req=set(' '.join(props.get(field,'') for field in ('Requires','Wants','Requisite','BindsTo','After')).split())
+                for other in pending:
+                    if other!=k and req.intersection(members(other)):
+                        if value=='active': dependencies[k].add(other)
+                        else: dependencies[other].add(k)
+        if CUPS in pending and BROWSED in pending:
+            dependencies[BROWSED if value=='active' else CUPS].add(CUPS if value=='active' else BROWSED)
+        while pending:
+            ready=next((k for k in pending if not dependencies[k].intersection(pending)),None)
+            if ready is None: raise RuntimeError('Cyclic service dependencies')
+            order.append(ready); pending.remove(ready)
+    order += [k for k in desired if k in SPECIAL and desired[k]=="active"]
     changes = [Change(key, desired[key]) for key in order]
     for change in changes:
         backend.validate(change.key, change.value, planned)
     changes.append(Change("power", profile["power"]))
-    return apply(changes, backend)
+    for key in desired:
+        if key in SPECIAL and desired[key]=="inactive":
+            backend.validate(key, desired[key], planned)
+            changes.append(Change(key, desired[key]))
+    return changes
+def activate(profile, backend=None):
+    backend = backend or ServiceBackend()
+    return apply(plan(profile, backend), backend)
+
+def available_services():
+    result={}
+    b=ServiceBackend()
+    for key in CANDIDATES:
+        try:
+            state=b.read(key)
+            if state not in ('active','inactive'): continue
+            if key not in SPECIAL:
+                if any(read_unit(u).get('CanStart')!='yes' or read_unit(u).get('CanStop')!='yes' for u in members(key)): continue
+            result[key]=state
+        except (OSError,RuntimeError,ValueError,subprocess.SubprocessError): pass
+    return result

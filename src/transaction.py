@@ -1,21 +1,30 @@
-"""Backend-independent transaction engine. No real service writer is enabled."""
 from dataclasses import dataclass
-
+from contextlib import contextmanager
+import fcntl
+import os
+from pathlib import Path
 @dataclass(frozen=True)
 class Change:
     key: str
     value: str
-
 class TransactionError(RuntimeError):
     def __init__(self, cause, rollback_errors):
         self.rollback_errors = tuple(rollback_errors)
         super().__init__(str(cause) + ("; rollback: " + "; ".join(self.rollback_errors) if self.rollback_errors else "; rollback verified"))
-
+@contextmanager
+def activation_lock():
+    directory = Path(os.environ.get("XDG_RUNTIME_DIR") or Path.home()/".local/state/linux-mint-xfce-profile-manager")
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(directory/"linux-mint-xfce-profile-manager.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("Another activation is running") from exc
+        yield
+    finally:
+        os.close(fd)
 def apply(changes, backend):
-    """Backend must provide read(key) and write(key, value).
-    Caller must validate the entire plan and hold an exclusive lock.
-    Backend writes must be synchronous. This is not a crash recovery journal.
-    """
     changes = tuple(changes)
     if len({c.key for c in changes}) != len(changes):
         raise ValueError("Duplicate transaction key")
@@ -50,14 +59,10 @@ def apply(changes, backend):
                 errors.append(key + ": " + str(rollback))
         raise TransactionError(exc, errors) from exc
     return before
-
 class MemoryBackend:
-    """Simulation only; used for tests and never invokes system commands."""
     def __init__(self, state):
         self.state = dict(state)
-
     def read(self, key):
         return self.state[key]
-
     def write(self, key, value):
         self.state[key] = value

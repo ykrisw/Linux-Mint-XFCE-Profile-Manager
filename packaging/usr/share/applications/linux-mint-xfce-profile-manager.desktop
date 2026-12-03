@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Linux Mint XFCE Profile Manager
+Comment=Manage work profiles and energy settings
+Comment[pl]=Zarządzaj profilami pracy i ustawieniami energii
+Exec=linux-mint-xfce-profile-manager
+Icon=preferences-system
+Terminal=false
+Categories=System;Settings;
+StartupNotify=true

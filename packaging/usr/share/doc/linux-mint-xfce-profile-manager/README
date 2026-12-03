@@ -1,0 +1,3 @@
+Preview 4: experimental expanded service catalog; only installed loaded units with start/stop capabilities and stable states are displayed. Runtime changes only. Dependency checks may refuse operations. Wi-Fi and Bluetooth radio control, single managed Ethernet connection control (not physical NIC power), APT timer control (not all Mint update automation). No power-profiles-daemon disable, no arbitrary units or template instances. Test locally; do not disconnect a gateway.
+
+Preview 4: preserve LAN identity during activation/rollback, numeric NetworkManager state, distinguish absent weak dependencies from hard requirements, and reject mixed service groups before changes. Connectivity shutdowns are last. Scrollbar 21px. Still requires local real-system validation.
