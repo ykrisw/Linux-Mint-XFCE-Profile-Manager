@@ -138,6 +138,7 @@ class Window(Gtk.Window):
         storage.save(self.data)
         if key == "theme":
             self.apply_theme()
+            GLib.idle_add(self.refresh_edit_color)
         elif key == "tray":
             self.update_tray()
         elif key == "language":
@@ -276,14 +277,31 @@ class Window(Gtk.Window):
     def dirty(self):
         return self.baseline is not None and self.snapshot() != self.baseline
 
+    def refresh_edit_color(self):
+        self.update_dirty()
+        return False
+
+    def accent_color(self):
+        context = self.edit_status.get_style_context()
+        for key in ("theme_selected_bg_color", "accent_bg_color", "selected_bg_color"):
+            found, color = context.lookup_color(key)
+            if found:
+                return "#{:02x}{:02x}{:02x}".format(round(color.red * 255), round(color.green * 255), round(color.blue * 255))
+        return None
+
     def update_dirty(self, *args):
         if self.loading or self.baseline is None:
             return
         name = self.name.get_text().strip() or self.t("Nowy profil","New profile")
         self.name_row.set_visible_child_name("saved" if self.selected else "new")
-        self.new_edit_status.set_markup("<span foreground=\'#d58b35\'>" + self.t("Niezapisane zmiany","Unsaved changes") + "</span>" if self.dirty() else "")
+        accent = self.accent_color()
+        def highlighted(value):
+            escaped = GLib.markup_escape_text(value)
+            return '<span foreground="' + accent + '">' + escaped + '</span>' if accent else escaped
+        message = highlighted(self.t("Niezapisane zmiany","Unsaved changes"))
+        self.new_edit_status.set_markup(message if self.dirty() else "")
         if self.dirty():
-            self.edit_status.set_markup("<b>" + GLib.markup_escape_text(name + " *") + "</b>  <span foreground='#d58b35'>" + self.t("Niezapisane zmiany","Unsaved changes") + "</span>")
+            self.edit_status.set_markup("<b>" + GLib.markup_escape_text(name) + highlighted(" *") + "</b>  " + message)
         else:
             self.edit_status.set_text(name)
         self.revert_button.set_sensitive(self.dirty())
