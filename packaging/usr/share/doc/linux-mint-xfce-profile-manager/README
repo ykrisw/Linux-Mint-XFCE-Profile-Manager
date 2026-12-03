@@ -3,3 +3,11 @@ Preview 4: experimental expanded service catalog; only installed loaded units wi
 Preview 4: preserve LAN identity during activation/rollback, numeric NetworkManager state, distinguish absent weak dependencies from hard requirements, and reject mixed service groups before changes. Connectivity shutdowns are last. Scrollbar 21px. Still requires local real-system validation.
 
 Preview 5: all profile activations use the same PolicyKit helper and system-wide activation lock. An energy-only profile now requests the same single administrator authorization as a profile with service or connectivity settings.
+
+Preview 6: the BRLTTY entry can start when its optional systemd-udev-settle oneshot is inactive. systemd schedules that dependency as part of the BRLTTY start job.
+
+Preview 7: evaluate systemd start conditions and assertions during discovery and activation planning. An inactive service with unmet conditions is hidden. To remove an unavailable setting from a saved profile, use the profile editor button and save your changes.
+
+Preview 8: an inactive IIO Sensor Proxy requires a device tagged by udev as a supported sensor. The service becomes discoverable when udev detects such a device.
+
+Preview 9: inactive IPP-over-USB printing and Apple USB support are offered only when udev detects a compatible device. All hardware checks run during discovery and before starting a service.

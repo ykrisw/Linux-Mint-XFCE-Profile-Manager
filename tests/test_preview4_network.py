@@ -61,7 +61,9 @@ class Preview4NetworkTests(unittest.TestCase):
             raise MissingUnit(name)
 
         read_unit.side_effect = read
-        ServiceBackend().validate(unit, "active")
+        with patch("service_backend.require_start_conditions") as check:
+            ServiceBackend().validate(unit, "active")
+        check.assert_called_once_with(unit)
         self.assertEqual(read_unit.call_args_list, [call(unit), call("tmp.mount")])
 
     @patch("service_backend.read_unit")

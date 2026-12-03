@@ -10,6 +10,7 @@ CUPS = "cups.service"
 BROWSED = "cups-browsed.service"
 GROUP = (CUPS, "cups.socket", "cups.path")
 SPECIAL = frozenset({'wifi-radio','bluetooth-radio','lan-connection'})
+DEVICE_BACKED = frozenset({"iio-sensor-proxy.service", "ipp-usb.service", "usbmuxd.service"})
 # Catalog keys are fixed; templates and arbitrary units are never accepted.
 PILOT = frozenset(CANDIDATES)
 GROUPS = {CUPS: GROUP, 'avahi-daemon.service': ('avahi-daemon.service','avahi-daemon.socket'),
@@ -17,8 +18,8 @@ GROUPS = {CUPS: GROUP, 'avahi-daemon.service': ('avahi-daemon.service','avahi-da
           'docker.service': ('docker.service','docker.socket')}
 def members(key):
     return GROUPS.get(key,(key,))
-def cmd(*args):
-    r = subprocess.run(args,capture_output=True,text=True,timeout=30,env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LANG':'C.UTF-8','LC_ALL':'C.UTF-8'})
+def cmd(*args, timeout=30):
+    r = subprocess.run(args,capture_output=True,text=True,timeout=timeout,env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LANG':'C.UTF-8','LC_ALL':'C.UTF-8'})
     if r.returncode: raise RuntimeError(r.stderr.strip() or 'Operation refused')
     return r.stdout.strip()
 def nm(*args): return cmd('/usr/bin/nmcli','--wait','15',*args)
@@ -90,7 +91,7 @@ class MissingUnit(RuntimeError):
 
 def read_unit(unit):
     result = subprocess.run(
-        ["/usr/bin/systemctl", "show", "--property=LoadState,ActiveState,CanStart,CanStop,Requires,Wants,Requisite,BindsTo,RequiredBy,WantedBy,BoundBy,ConsistsOf,TriggeredBy,After,Conflicts,ConflictedBy,PropagatesStopTo", "--", unit],
+        ["/usr/bin/systemctl", "show", "--property=LoadState,ActiveState,Type,CanStart,CanStop,Requires,Wants,Requisite,BindsTo,RequiredBy,WantedBy,BoundBy,ConsistsOf,TriggeredBy,After,Conflicts,ConflictedBy,PropagatesStopTo", "--", unit],
         capture_output=True, text=True, timeout=10)
     props = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
     if props.get("LoadState") == "not-found":
@@ -98,6 +99,28 @@ def read_unit(unit):
     if result.returncode or props.get("LoadState") != "loaded":
         raise RuntimeError("Cannot inspect: " + unit)
     return props
+
+def require_supported_device(unit):
+    properties = cmd("/usr/bin/udevadm", "info", "--export-db", timeout=5)
+    for line in properties.splitlines():
+        name, _, value = line.partition("=")
+        if unit == "iio-sensor-proxy.service":
+            if name == "E: IIO_SENSOR_PROXY_TYPE" and value.strip():
+                return
+        elif name == "E: SYSTEMD_WANTS" and unit in value.split():
+            return
+        elif unit == "ipp-usb.service" and name == "E: ID_USB_INTERFACES" and ":070104:" in value:
+            return
+    raise RuntimeError("No supported device detected by udev: " + unit)
+
+def require_start_conditions(unit):
+    if unit in DEVICE_BACKED:
+        require_supported_device(unit)
+    try:
+        cmd("/usr/bin/systemd-analyze", "--system", f"--unit={unit}", "condition", timeout=5)
+    except RuntimeError as exc:
+        raise RuntimeError(f"Start conditions or assertions failed: {unit}\n{exc}") from exc
+
 class ServiceBackend(PowerBackend):
     def __init__(self):
         self.lan = None
@@ -146,6 +169,15 @@ class ServiceBackend(PowerBackend):
                             if field == "Wants":
                                 continue
                             raise
+                        # systemd can run this optional hardware wait when BRLTTY starts.
+                        if (
+                            unit == "brltty.service"
+                            and field == "Wants"
+                            and dep == "systemd-udev-settle.service"
+                            and dependency.get("Type") == "oneshot"
+                            and dependency.get("ActiveState") == "inactive"
+                        ):
+                            continue
                         if dependency.get("ActiveState") != "active":
                             raise RuntimeError("Dependency not active: " + dep)
                 for field in ("Conflicts", "ConflictedBy"):
@@ -158,6 +190,7 @@ class ServiceBackend(PowerBackend):
                             continue
                         if conflict.get("ActiveState") != "inactive":
                             raise RuntimeError("Conflicting unit: " + dep)
+                require_start_conditions(unit)
             else:
                 for field in ("RequiredBy", "WantedBy", "BoundBy", "ConsistsOf", "TriggeredBy", "PropagatesStopTo"):
                     for dep in props.get(field, "").split():
@@ -229,14 +262,25 @@ def activate(profile, backend=None):
     return apply(plan(profile, backend), backend)
 
 def available_services():
-    result={}
-    b=ServiceBackend()
+    result = {}
+    backend = ServiceBackend()
     for key in CANDIDATES:
         try:
-            state=b.read(key)
-            if state not in ('active','inactive'): continue
-            if key not in SPECIAL:
-                if any(read_unit(u).get('CanStart')!='yes' or read_unit(u).get('CanStop')!='yes' for u in members(key)): continue
-            result[key]=state
-        except (OSError,RuntimeError,ValueError,subprocess.SubprocessError): pass
+            if key in SPECIAL:
+                state = backend.read(key)
+            else:
+                units = {unit: read_unit(unit) for unit in members(key)}
+                if any(props.get("CanStart") != "yes" or props.get("CanStop") != "yes" for props in units.values()):
+                    continue
+                states = {props.get("ActiveState") for props in units.values()}
+                if len(states) != 1:
+                    continue
+                state = states.pop()
+                if state == "inactive":
+                    for unit in units:
+                        require_start_conditions(unit)
+            if state in ("active", "inactive"):
+                result[key] = state
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            continue
     return result

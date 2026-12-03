@@ -142,5 +142,21 @@ class ActivationTests(unittest.TestCase):
         self.assertIn("Authorization cancelled", window.message.call_args.args[1])
 
 
+    def test_remove_unavailable_setting_only_edits_draft_after_confirmation(self):
+        window = Mock(
+            draft={"rsync.service": True, "cups.service": True},
+            last_units={"cups.service": "active"},
+            lang="en",
+        )
+        window.unavailable_settings.side_effect = lambda: self.window_type.unavailable_settings(window)
+        window.confirm.side_effect = [False, True]
+
+        self.window_type.remove_unavailable_settings(window)
+        self.assertEqual(window.draft, {"rsync.service": True, "cups.service": True})
+        self.window_type.remove_unavailable_settings(window)
+        self.assertEqual(window.draft, {"cups.service": True})
+        window.commit_data.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

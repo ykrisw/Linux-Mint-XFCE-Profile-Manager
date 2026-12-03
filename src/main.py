@@ -88,6 +88,11 @@ class Window(Gtk.ApplicationWindow):
         add(Gtk.Label(label=self.t('Katalog usług — dostępność i stan','Service catalog — availability and state')))
         scroll=add(Gtk.ScrolledWindow(),True); scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC); scroll.set_min_content_height(180); self.services=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=8); scroll.add(self.services); scroll.set_overlay_scrolling(False); scroll.get_style_context().add_class("profile-services"); css=Gtk.CssProvider(); css.load_from_data(b".profile-services scrollbar.vertical, .profile-services scrollbar.vertical trough, .profile-services scrollbar.vertical slider { min-width: 21px; } "); Gtk.StyleContext.add_provider_for_screen(self.get_screen(),css,Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.status=add(Gtk.Label()); self.status.set_line_wrap(True)
+        self.unavailable_button=add(Gtk.Button(label=self.t(
+            'Usuń niedostępne ustawienia z profilu', 'Remove unavailable settings from profile',
+        )))
+        self.unavailable_button.set_no_show_all(True)
+        self.unavailable_button.connect('clicked', self.remove_unavailable_settings)
         actions=add(Gtk.Box(spacing=8))
         for label,callback,attr in [(self.t('Usuń','Delete'),self.delete_profile,'delete_button'),(self.t('Cofnij zmiany','Revert changes'),self.revert_profile,'revert_button'),(self.t('Zapisz','Save'),self.save_profile,'save_button'),(self.t('Aktywuj','Activate'),self.activate_selected,'activate_button')]:
             button=Gtk.Button(label=label); button.connect('clicked',callback); actions.pack_start(button,True,True,0); setattr(self,attr,button)
@@ -100,7 +105,7 @@ class Window(Gtk.ApplicationWindow):
         languages=Gtk.ComboBoxText(); languages.append('pl','Polski'); languages.append('en','English'); languages.set_active_id(self.lang); languages.connect('changed',lambda w:self.preference('language',w.get_active_id())); prefs.pack_start(languages,False,False,0)
         tray=Gtk.CheckButton(label=self.t('Wyświetl ikonę obok zegara','Show system tray icon')); tray.set_active(self.data.get('tray',False)); tray.connect('toggled',lambda w:self.preference('tray',w.get_active())); prefs.pack_start(tray,False,False,0)
         autostart=Gtk.CheckButton(label=self.t('Uruchamiaj aplikację po zalogowaniu','Start application at login')); autostart.set_active(self.autostart_path().is_file()); autostart.connect('toggled',self.set_autostart); prefs.pack_start(autostart,False,False,0)
-        about=Gtk.Label(label='Linux Mint XFCE Profile Manager\n'+self.t('Autor','Author')+': Krzysztof Wojciechowski\nMIT\n0.1.0 preview 5'); tabs.append_page(about,Gtk.Label(label=self.t('O programie','About')))
+        about=Gtk.Label(label='Linux Mint XFCE Profile Manager\n'+self.t('Autor','Author')+': Krzysztof Wojciechowski\nMIT\n0.1.0 preview 9'); tabs.append_page(about,Gtk.Label(label=self.t('O programie','About')))
         self.profiles.set_active(0); self.loading=False; self.load_profile(''); self.show_all(); self.update_dirty(); self.update_active_label()
     def autostart_path(self): return storage.PATH.parent.parent/'autostart/linux-mint-xfce-profile-manager.desktop'
     def set_autostart(self,w):
@@ -148,6 +153,19 @@ class Window(Gtk.ApplicationWindow):
         self.new_edit_status.set_markup(msg if dirty else '')
         self.edit_status.set_markup('<b>'+GLib.markup_escape_text(self.selected)+ (mark(' *') if dirty else '')+'</b> '+(msg if dirty else ''))
         self.revert_button.set_sensitive(dirty); self.delete_button.set_sensitive(bool(self.selected)); self.activate_button.set_sensitive(not dirty and self.can_activate(self.selected))
+        self.unavailable_button.set_visible(bool(self.unavailable_settings()))
+    def unavailable_settings(self):
+        return sorted(self.draft.keys() - self.last_units.keys()) if self.last_units is not None else []
+    def remove_unavailable_settings(self,*_):
+        missing = self.unavailable_settings()
+        if not missing:
+            return
+        title = self.t('Usunąć niedostępne ustawienia?', 'Remove unavailable settings?')
+        detail = '\n'.join(discovery.CANDIDATES.get(unit, (unit, unit))[self.lang=='en'] for unit in missing)
+        if self.confirm(title, detail):
+            for unit in missing:
+                self.draft.pop(unit, None)
+            self.update_dirty()
     def revert_profile(self,*_):
         if self.baseline is None: return
         self.loading=True; name,power,draft=self.baseline; self.name.set_text(name)
@@ -187,6 +205,7 @@ class Window(Gtk.ApplicationWindow):
             elif unit not in service_backend.PILOT: switch.set_tooltip_text(self.t('Tylko odczyt — niezweryfikowana usługa','Read-only — service not validated'))
             switch.connect('notify::active',self.switch_changed,unit); row.pack_start(switch,False,False,0); self.services.pack_start(row,False,False,0)
         self.services.show_all()
+        self.unavailable_button.set_visible(bool(self.unavailable_settings()))
     def auto_refresh(self):
         if self.get_visible(): self.refresh(automatic=True); self.update_active_label()
         return True

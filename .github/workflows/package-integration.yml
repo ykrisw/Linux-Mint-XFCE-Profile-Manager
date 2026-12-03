@@ -1,0 +1,64 @@
+name: Package integration
+
+on:
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+jobs:
+  install-and-activate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Build and test
+        run: |
+          python3 -B -m unittest discover -s tests
+          ./packaging/build-deb.sh "${RUNNER_TEMP}/profile-manager.deb"
+          sha256sum "${RUNNER_TEMP}/profile-manager.deb"
+
+      - name: Install and test with systemd
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          test "${RUNNER_ENVIRONMENT}" = github-hosted
+          test "$(cat /proc/1/comm)" = systemd
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends "${RUNNER_TEMP}/profile-manager.deb" rsync
+          name=linux-mint-xfce-profile-manager
+          test "$(dpkg-query -W -f='${Version}' "$name")" = "$(dpkg-deb -f "${RUNNER_TEMP}/profile-manager.deb" Version)"
+          diff -r -x __pycache__ src "/usr/lib/$name"
+
+          sudo systemctl stop rsync.service
+          test ! -e /etc/rsyncd.conf
+          if systemd-analyze --unit=rsync.service condition; then
+            echo "Expected unconfigured rsync to fail its start condition" >&2
+            exit 1
+          fi
+          mode="$(powerprofilesctl get)"
+          helper="/usr/lib/$name/activate-helper"
+          on="$(python3 -c 'import json,sys; print(json.dumps({"power":sys.argv[1],"services":{"rsync.service":True}}))' "$mode")"
+          off="$(python3 -c 'import json,sys; print(json.dumps({"power":sys.argv[1],"services":{"rsync.service":False}}))' "$mode")"
+          if sudo "$helper" "$on" >"${RUNNER_TEMP}/unconfigured-rsync.log" 2>&1; then
+            echo "Expected the installed helper to reject unconfigured rsync" >&2
+            exit 1
+          fi
+          cat "${RUNNER_TEMP}/unconfigured-rsync.log"
+          grep -F 'Start conditions or assertions failed: rsync.service' "${RUNNER_TEMP}/unconfigured-rsync.log"
+          test "$(systemctl show -p ActiveState --value rsync.service)" = inactive
+
+          printf 'address = 127.0.0.1\n' | sudo tee /etc/rsyncd.conf >/dev/null
+          systemd-analyze --unit=rsync.service condition
+          sudo "$helper" "$on"
+          systemctl is-active rsync.service
+          sudo "$helper" "$off"
+          test "$(systemctl show -p ActiveState --value rsync.service)" = inactive
+
+      - name: Show service diagnostics on failure
+        if: failure()
+        run: journalctl -u rsync.service -u power-profiles-daemon.service -n 50 --no-pager
