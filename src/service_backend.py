@@ -14,7 +14,7 @@ def members(key):
 
 def read_unit(unit):
     result = subprocess.run(
-        ["/usr/bin/systemctl", "show", "--property=LoadState,ActiveState,CanStart,CanStop,Requires,Wants,Requisite,BindsTo,RequiredBy,WantedBy,BoundBy,ConsistsOf,TriggeredBy,Conflicts,ConflictedBy,PropagatesStopTo", unit],
+        ["/usr/bin/systemctl", "show", "--property=LoadState,ActiveState,CanStart,CanStop,Requires,Wants,Requisite,BindsTo,RequiredBy,WantedBy,BoundBy,ConsistsOf,TriggeredBy,Conflicts,ConflictedBy,PropagatesStopTo", "--", unit],
         capture_output=True, text=True, timeout=10)
     props = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
     if result.returncode or props.get("LoadState") != "loaded":
