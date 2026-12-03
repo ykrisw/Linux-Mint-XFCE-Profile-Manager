@@ -28,15 +28,16 @@ def apply(changes, backend):
                 raise RuntimeError("Final verification failed: " + c.key)
     except Exception as exc:
         errors = []
+        read_stable = getattr(backend, "read_stable", backend.read)
         for key in reversed(attempted):
             try:
-                if backend.read(key) != before[key]:
+                if read_stable(key) != before[key]:
                     backend.write(key, before[key])
             except Exception as rollback:
                 errors.append(key + ": " + str(rollback))
         for key in before:
             try:
-                if backend.read(key) != before[key]:
+                if read_stable(key) != before[key]:
                     errors.append(key + ": restoration not verified")
             except Exception as rollback:
                 errors.append(key + ": " + str(rollback))

@@ -3,19 +3,21 @@ import subprocess
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic, sleep
 from discovery import CANDIDATES
 from power_backend import PowerBackend
 from discovery import power_profiles
 from transaction import Change, apply
 CUPS = "cups.service"
 BROWSED = "cups-browsed.service"
+AVAHI = "avahi-daemon.service"
 GROUP = (CUPS, "cups.socket", "cups.path")
 SPECIAL = frozenset({'wifi-radio','bluetooth-radio','lan-connection'})
 DEVICE_BACKED = frozenset({"iio-sensor-proxy.service", "ipp-usb.service", "usbmuxd.service"})
 STOP_RELATIONSHIPS = ("RequiredBy", "WantedBy", "BoundBy", "ConsistsOf", "TriggeredBy", "PropagatesStopTo")
 # Catalog keys are fixed; templates and arbitrary units are never accepted.
 PILOT = frozenset(CANDIDATES)
-GROUPS = {CUPS: GROUP, 'avahi-daemon.service': ('avahi-daemon.service','avahi-daemon.socket'),
+GROUPS = {CUPS: GROUP, AVAHI: (AVAHI, 'avahi-daemon.socket'),
           'pcscd.service': ('pcscd.service','pcscd.socket'), 'gpsd.service': ('gpsd.service','gpsd.socket'),
           'docker.service': ('docker.service','docker.socket')}
 def members(key):
@@ -91,6 +93,12 @@ def radio_write(key,value,lan=None):
 class MissingUnit(RuntimeError):
     pass
 
+class UnitInTransition(RuntimeError):
+    pass
+
+class UnitJobCancelled(RuntimeError):
+    pass
+
 class StartUnavailable(RuntimeError):
     def __init__(self, reason, message):
         self.reason = reason
@@ -164,9 +172,21 @@ class ServiceBackend(PowerBackend):
             raise ValueError("Unsupported service")
         if key in SPECIAL: return radio_read(key, self.lan_target() if key=="lan-connection" else None)
         states = {read_unit(unit).get("ActiveState") for unit in members(key)}
+        if states.intersection({"activating", "deactivating", "reloading", "refreshing"}):
+            raise UnitInTransition("Unstable service state: " + key)
         if not states <= {"active", "inactive"}:
             raise RuntimeError("Unstable service state: " + key)
         return next(iter(states)) if len(states) == 1 else "mixed"
+
+    def read_stable(self, key):
+        deadline = monotonic() + 4
+        while True:
+            try:
+                return self.read(key)
+            except UnitInTransition:
+                if monotonic() >= deadline:
+                    raise
+                sleep(0.2)
 
     def unavailable_reason(self, key, desired):
         # A connectivity failure must remain visible to the caller.
@@ -256,14 +276,40 @@ class ServiceBackend(PowerBackend):
                         if dep in self.stop_targets and read_unit(dep).get("ActiveState") == "inactive":
                             continue
                         raise RuntimeError("Dependent unit requires review: " + dep)
+    def change_units(self, action, units):
+        result = subprocess.run(
+            ["/usr/bin/systemctl", "--no-ask-password", "--job-mode=fail", action, "--", *units],
+            capture_output=True, text=True, timeout=120,
+        )
+        if result.returncode:
+            error = result.stderr.strip()
+            cancelled = {f"Job for {unit} canceled." for unit in units}
+            if error and set(error.splitlines()) <= cancelled:
+                raise UnitJobCancelled(error)
+            raise RuntimeError(error or "Service operation refused")
+
+    def stop_avahi(self):
+        daemon, socket = members(AVAHI)
+        for attempt in range(2):
+            try:
+                self.change_units("stop", (socket,))
+                self.change_units("stop", (daemon,))
+                return
+            except UnitJobCancelled:
+                if attempt:
+                    raise
+                if self.read_stable(AVAHI) == "inactive":
+                    return
+                self.validate(AVAHI, "inactive")
+
     def write(self, key, value):
         if key == "power":
             return super().write(key, value)
         self.validate(key, value)
         if key in SPECIAL: return radio_write(key,value,self.lan_target() if key=="lan-connection" else None)
-        result = subprocess.run(["/usr/bin/systemctl", "--no-ask-password", "--job-mode=fail", "start" if value == "active" else "stop", "--", *members(key)], capture_output=True, text=True, timeout=120)
-        if result.returncode:
-            raise RuntimeError(result.stderr.strip() or "Service operation refused")
+        if key == AVAHI and value == "inactive":
+            return self.stop_avahi()
+        self.change_units("start" if value == "active" else "stop", members(key))
 def supported(profile):
     services = profile.get("services")
     return isinstance(services, dict) and all(k in PILOT and type(v) is bool for k,v in services.items())

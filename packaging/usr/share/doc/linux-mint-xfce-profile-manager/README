@@ -15,3 +15,5 @@ Preview 9: inactive IPP-over-USB printing and Apple USB support are offered only
 Preview 10: the application preserves profile settings for missing services and services with confirmed unmet start conditions or absent devices. Activation reports them as skipped. Connection errors and failed operations still abort activation. A partially applied profile is marked in the main window.
 
 Preview 11: when stopping a service, the activation helper can proceed past a dependent explicitly scheduled to stop after confirming it is already inactive. This keeps the runtime check consistent with the validated stop order when CUPS discovery and Avahi are stopped together.
+
+Preview 12: stop the Avahi activation socket before its daemon. If systemd cancels that job, wait for stable unit states and retry once if necessary. Rollback waits briefly for units in transition before verifying restoration.
