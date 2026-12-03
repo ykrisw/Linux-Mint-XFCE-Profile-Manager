@@ -19,3 +19,8 @@ Preview 11: when stopping a service, the activation helper can proceed past a de
 Preview 12: stop the Avahi activation socket before its daemon. If systemd cancels that job, wait for stable unit states and retry once if necessary. Rollback waits briefly for units in transition before verifying restoration.
 
 Preview 13: checks that a keyboard and pointing device will remain available before turning Bluetooth off. A touchscreen counts as a pointing device. When Bluetooth input devices are connected, the activation helper confirms activity from the independent devices before applying changes. Input events are not stored.
+
+Preview 14: adds startup recovery for registered USB port blocks. It restores
+these ports before login when a built-in keyboard or built-in touch control
+(touchpad or touchscreen) is missing. This version does not add USB settings
+to the profile editor or create USB port blocks.

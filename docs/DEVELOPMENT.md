@@ -9,7 +9,7 @@ From a clean checkout of the desired commit, build the DEB and run the
 automated tests from the repository root:
 
 ```sh
-./packaging/build-deb.sh /tmp/Linux-Mint-XFCE-Profile-Manager_0.1.0-preview13_all.deb
+./packaging/build-deb.sh /tmp/Linux-Mint-XFCE-Profile-Manager_0.1.0-preview14_all.deb
 python3 -B -m unittest discover -s tests
 ```
 
@@ -25,3 +25,18 @@ The tests use simulated backends. Real GTK, Polkit, NetworkManager and
 systemd behaviour still requires local validation on Linux Mint XFCE.
 See the packaged README for capabilities and limits. Preview 5 sends every
 profile activation through the same PolicyKit helper and system-wide lock.
+
+## USB startup recovery
+
+The USB startup service runs before the display manager when the
+root-controlled `/var/lib/linux-mint-xfce-profile-manager/usb-disabled-ports.json`
+file exists. Its entries are arrays of the controller path relative to
+`/sys/devices`, root hub speed, and root port number. The service only
+re-enables listed ports. Missing or ambiguous port identities are reported to
+the journal. If detection of built-in input fails, the service attempts recovery.
+A built-in keyboard and a built-in touchpad or touchscreen must be detected
+on each seat for recovery to be skipped.
+
+The current profile editor does not create USB blocks or write this file.
+Startup recovery does not replace the live input confirmation used before
+disabling Bluetooth, and USB power switching depends on the hardware.

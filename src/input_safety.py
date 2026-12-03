@@ -34,6 +34,7 @@ class InputDevice:
     seat: str
     bus: str
     roles: frozenset[str]
+    touch_control: bool = False
 
 
 def devices_from_udev(text, root=Path("/sys/class/input")):
@@ -47,7 +48,8 @@ def devices_from_udev(text, root=Path("/sys/class/input")):
         roles = set()
         if props.get("ID_INPUT_KEYBOARD") == "1":
             roles.add("keyboard")
-        if any(props.get(key) == "1" for key in ("ID_INPUT_MOUSE", "ID_INPUT_TOUCHPAD", "ID_INPUT_TOUCHSCREEN")):
+        touch_control = any(props.get(key) == "1" for key in ("ID_INPUT_TOUCHPAD", "ID_INPUT_TOUCHSCREEN"))
+        if touch_control or props.get("ID_INPUT_MOUSE") == "1":
             roles.add("pointer")
         if not roles:
             continue
@@ -57,7 +59,7 @@ def devices_from_udev(text, root=Path("/sys/class/input")):
         except OSError:
             bus = "unknown"
         path = props.get("DEVPATH") or next((line[3:] for line in lines if line.startswith("P: ")), "")
-        devices.append(InputDevice(node, path, props.get("ID_SEAT") or "seat0", bus, frozenset(roles)))
+        devices.append(InputDevice(node, path, props.get("ID_SEAT") or "seat0", bus, frozenset(roles), touch_control))
     return devices
 
 
