@@ -15,7 +15,9 @@ class Window(Gtk.Window):
         self.draft = {}
         self.selected = None
         self.switches = []
+        self.tray = None
         self.build()
+        self.update_tray()
 
     def t(self, pl, en):
         return en if self.lang == "en" else pl
@@ -24,12 +26,8 @@ class Window(Gtk.Window):
         old = self.get_child()
         if old:
             self.remove(old)
-        settings = Gtk.Settings.get_default()
+        self.apply_theme()
         theme = self.data.get("theme", "system")
-        if theme == "system":
-            settings.reset_property("gtk-application-prefer-dark-theme")
-        else:
-            settings.set_property("gtk-application-prefer-dark-theme", theme == "dark")
         tabs = Gtk.Notebook()
         self.add(tabs)
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -86,6 +84,10 @@ class Window(Gtk.Window):
         languages.set_active_id(self.lang)
         languages.connect("changed",lambda w:self.preference("language",w.get_active_id()))
         prefs.pack_start(languages,False,False,0)
+        tray = Gtk.CheckButton(label=self.t("Wyświetl ikonę obok zegara","Show system tray icon"))
+        tray.set_active(self.data.get("tray",False))
+        tray.connect("toggled",lambda w:self.preference("tray",w.get_active()))
+        prefs.pack_start(tray,False,False,0)
         about = Gtk.Label(label="Linux Mint XFCE Profile Manager\n"+self.t("Autor","Author")+": Krzysztof Wojciechowski\nMIT\n"+self.t("Wersja rozwojowa","Development preview"))
         tabs.append_page(about,Gtk.Label(label=self.t("O programie","About")))
         self.show_all()
@@ -93,8 +95,43 @@ class Window(Gtk.Window):
     def preference(self,key,value):
         self.data[key] = value
         storage.save(self.data)
+        if key == "theme":
+            self.apply_theme()
+        elif key == "tray":
+            self.update_tray()
+        elif key == "language":
+            GLib.idle_add(self.rebuild_language)
+
+    def apply_theme(self):
+        settings = Gtk.Settings.get_default()
+        theme = self.data.get("theme", "system")
+        if theme == "system":
+            settings.reset_property("gtk-application-prefer-dark-theme")
+        else:
+            settings.set_property("gtk-application-prefer-dark-theme", theme == "dark")
+
+    def rebuild_language(self):
+        name, power, draft, selected = self.name.get_text(), self.power.get_active_id(), dict(self.draft), self.selected
+        page = self.get_child().get_current_page()
         self.lang = self.data.get("language","pl")
         self.build()
+        self.profiles.set_active_id(selected or "")
+        self.name.set_text(name)
+        self.power.set_active_id(power or "")
+        self.draft = draft
+        self.refresh()
+        self.get_child().set_current_page(page)
+        return False
+
+    def update_tray(self):
+        if self.data.get("tray",False):
+            if self.tray is None:
+                self.tray = Gtk.StatusIcon.new_from_icon_name("preferences-system")
+                self.tray.set_tooltip_text("Linux Mint XFCE Profile Manager")
+                self.tray.connect("activate",lambda *_:self.present())
+            self.tray.set_visible(True)
+        elif self.tray is not None:
+            self.tray.set_visible(False)
 
     def select_profile(self,*args):
         self.selected = self.profiles.get_active_id()
