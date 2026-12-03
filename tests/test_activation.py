@@ -11,6 +11,7 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
 
 import service_backend
+from input_safety import InputSafetyError
 from transaction import MemoryBackend, TransactionError
 
 
@@ -140,6 +141,23 @@ class ActivationTests(unittest.TestCase):
         window.commit_data.assert_not_called()
         self.assertEqual(window.data["last_power_profile"], "Previous")
         self.assertIn("Authorization cancelled", window.message.call_args.args[1])
+
+    def test_input_safety_message_blocks_activation_before_prompting_for_password(self):
+        profile = {"power": "balanced", "services": {"bluetooth-radio": False}}
+        window = Mock(data={"profiles": {"Example": profile}})
+        window.t.side_effect = lambda _pl, en: en
+        window.input_warning.side_effect = lambda roles, restored: self.window_type.input_warning(window, roles, restored)
+        with (
+            patch("service_backend.prepare_activation", side_effect=InputSafetyError({"keyboard"})),
+            patch("subprocess.run") as launch,
+        ):
+            self.window_type.activate(window, "Example")
+        launch.assert_not_called()
+        window.commit_data.assert_not_called()
+        title, details, _ = window.message.call_args.args
+        self.assertEqual(title, "Bluetooth stays on")
+        self.assertIn("USB or built-in keyboard", details)
+        self.assertIn("The profile was not applied.", details)
 
     def test_partial_success_keeps_saved_settings_and_reports_what_was_skipped(self):
         profile = {"power": "balanced", "services": {"rsync.service": True}}

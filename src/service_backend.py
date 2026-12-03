@@ -7,6 +7,7 @@ from time import monotonic, sleep
 from discovery import CANDIDATES
 from power_backend import PowerBackend
 from discovery import power_profiles
+from input_safety import InputSafetyError, confirm_alternatives, devices_from_udev, require_alternatives
 from transaction import Change, apply
 CUPS = "cups.service"
 BROWSED = "cups-browsed.service"
@@ -148,6 +149,7 @@ class ServiceBackend(PowerBackend):
     def __init__(self):
         self.lan = None
         self.stop_targets = frozenset()
+        self.input_confirmation = None
 
     def apply_changes(self, changes):
         previous_targets = self.stop_targets
@@ -157,9 +159,22 @@ class ServiceBackend(PowerBackend):
             for unit in members(change.key)
         )
         try:
+            if any(change.key == "bluetooth-radio" and change.value == "inactive" for change in changes):
+                if self.read("bluetooth-radio") == "active":
+                    devices = self.input_devices()
+                    candidates = require_alternatives(devices)
+                    if any(device.bus in {"bluetooth", "unknown"} for device in devices):
+                        self.input_confirmation = confirm_alternatives(devices, candidates)
             return apply(changes, self)
         finally:
             self.stop_targets = previous_targets
+            self.input_confirmation = None
+
+    def input_devices(self):
+        try:
+            return devices_from_udev(cmd("/usr/bin/udevadm", "info", "--export-db", timeout=5))
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            raise InputSafetyError() from exc
 
     def lan_target(self):
         if self.lan is None:
@@ -215,7 +230,9 @@ class ServiceBackend(PowerBackend):
         if key not in PILOT or value not in ("active", "inactive"):
             raise ValueError("Unsupported service operation")
         if key in SPECIAL:
-            self.read(key)
+            state = self.read(key)
+            if key == "bluetooth-radio" and value == "inactive" and state != value:
+                require_alternatives(self.input_devices())
             return
         planned = planned or {}
         group = set(members(key))
@@ -306,6 +323,10 @@ class ServiceBackend(PowerBackend):
         if key == "power":
             return super().write(key, value)
         self.validate(key, value)
+        if key == "bluetooth-radio" and value == "inactive" and self.read(key) == "active":
+            devices = self.input_devices()
+            if any(device.bus in {"bluetooth", "unknown"} for device in devices):
+                require_alternatives(devices, verified=self.input_confirmation or {})
         if key in SPECIAL: return radio_write(key,value,self.lan_target() if key=="lan-connection" else None)
         if key == AVAHI and value == "inactive":
             return self.stop_avahi()

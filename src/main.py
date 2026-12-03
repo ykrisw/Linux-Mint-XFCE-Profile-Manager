@@ -13,6 +13,7 @@ try:
 except (ImportError, ValueError):
     Indicator = None
 import discovery, storage, service_backend
+from input_safety import InputSafetyError
 from power_backend import PowerBackend
 
 class Window(Gtk.ApplicationWindow):
@@ -100,7 +101,7 @@ class Window(Gtk.ApplicationWindow):
         languages=Gtk.ComboBoxText(); languages.append('pl','Polski'); languages.append('en','English'); languages.set_active_id(self.lang); languages.connect('changed',lambda w:self.preference('language',w.get_active_id())); prefs.pack_start(languages,False,False,0)
         tray=Gtk.CheckButton(label=self.t('Wyświetl ikonę obok zegara','Show system tray icon')); tray.set_active(self.data.get('tray',False)); tray.connect('toggled',lambda w:self.preference('tray',w.get_active())); prefs.pack_start(tray,False,False,0)
         autostart=Gtk.CheckButton(label=self.t('Uruchamiaj aplikację po zalogowaniu','Start application at login')); autostart.set_active(self.autostart_path().is_file()); autostart.connect('toggled',self.set_autostart); prefs.pack_start(autostart,False,False,0)
-        about=Gtk.Label(label='Linux Mint XFCE Profile Manager\n'+self.t('Autor','Author')+': Krzysztof Wojciechowski\nMIT\n0.1.0 preview 12'); tabs.append_page(about,Gtk.Label(label=self.t('O programie','About')))
+        about=Gtk.Label(label='Linux Mint XFCE Profile Manager\n'+self.t('Autor','Author')+': Krzysztof Wojciechowski\nMIT\n0.1.0 preview 13'); tabs.append_page(about,Gtk.Label(label=self.t('O programie','About')))
         self.profiles.set_active(0); self.loading=False; self.load_profile(''); self.show_all(); self.update_dirty(); self.update_active_label()
     def autostart_path(self): return storage.PATH.parent.parent/'autostart/linux-mint-xfce-profile-manager.desktop'
     def set_autostart(self,w):
@@ -214,20 +215,53 @@ class Window(Gtk.ApplicationWindow):
         )
     def activate_selected(self,*_):
         if not self.dirty(): self.activate(self.selected)
+    def input_warning(self, roles, restored=True):
+        parts = []
+        if 'keyboard' in roles:
+            parts.append(self.t('Naciśnij klawisz na klawiaturze USB lub wbudowanej.', 'Press a key on the USB or built-in keyboard.'))
+        if 'pointer' in roles:
+            parts.append(self.t('Porusz myszą USB lub użyj gładzika albo ekranu dotykowego bez Bluetooth.', 'Use a USB mouse, touchpad or touchscreen that does not use Bluetooth.'))
+        reason = self.t('Nie udało się potwierdzić, że po wyłączeniu pozostanie dostępna klawiatura i wskaźnik.',
+                        'The program could not confirm that a keyboard and pointing device would remain available.')
+        ending = self.t('Profil nie został zastosowany.', 'The profile was not applied.') if restored else self.t(
+            'Profil nie został zastosowany. Sprawdź stan usług, bo nie udało się potwierdzić cofnięcia zmian.',
+            'The profile was not applied. Check service status because restoration could not be verified.',
+        )
+        paragraphs = [reason, ' '.join(parts), ending]
+        return '\n\n'.join(paragraph for paragraph in paragraphs if paragraph)
     def activate(self,name):
         if not self.can_activate(name): return
         p=self.data['profiles'][name]
-        if p['services'] and not self.confirm(self.t('Zastosować zmiany usług?','Apply service changes?'),self.t('Zmiany mogą przerwać drukowanie, połączenia sieciowe, sesje zdalne i dostęp do urządzeń. Przy wyłączaniu sieci lub Bluetooth używaj lokalnej klawiatury i myszy. Nie wyłączaj połączenia używanego przez bramę sieciową.','Changes may interrupt printing, network connections, remote sessions and device access. Use a local keyboard and mouse when disabling networking or Bluetooth. Do not disconnect a gateway connection.')): return
         try:
             # Catch unavailable settings before requesting administrator authorization.
-            service_backend.prepare_activation(p, service_backend.ServiceBackend(), skip_unavailable=True)
+            backend = service_backend.ServiceBackend()
+            service_backend.prepare_activation(p, backend, skip_unavailable=True)
+            if p['services']:
+                details = self.t('Zmiany mogą przerwać drukowanie, połączenia sieciowe i dostęp do urządzeń.',
+                                 'Changes may interrupt printing, network connections and device access.')
+                if p['services'].get('lan-connection') is False or p['services'].get('wifi-radio') is False:
+                    details += '\n\n' + self.t('Jeśli ten komputer zapewnia internet innym urządzeniom, sprawdź, czy mogą korzystać z innego połączenia.',
+                                                'If this computer provides internet access to other devices, check that they have another connection.')
+                if p['services'].get('bluetooth-radio') is False and backend.read('bluetooth-radio') == 'active':
+                    if any(device.bus in {'bluetooth', 'unknown'} for device in backend.input_devices()):
+                        details += '\n\n' + self.t('Po podaniu hasła naciśnij klawisz i porusz myszą lub dotknij ekranu, używając urządzeń bez Bluetooth. Masz na to 12 sekund.',
+                                                    'After entering your password, press a key and move the pointer or touch the screen using devices that do not use Bluetooth. You have 12 seconds.')
+                if not self.confirm(self.t('Zastosować profil?', 'Apply profile?'), details):
+                    return
             request = json.dumps({'power': p['power'], 'services': p['services'], 'skip_unavailable': True})
             result = subprocess.run(
                 ['/usr/bin/pkexec', '/usr/lib/linux-mint-xfce-profile-manager/activate-helper', request],
                 capture_output=True, text=True,
             )
             if result.returncode:
-                raise RuntimeError(result.stderr.strip() or self.t('Anulowano autoryzację lub aktywacja nie powiodła się.','Authorization cancelled or activation failed.'))
+                error = result.stderr.strip()
+                try:
+                    report = json.loads(error)
+                except ValueError:
+                    report = None
+                if isinstance(report, dict) and report.get('error') == 'input-safety':
+                    raise InputSafetyError(report['roles'], restored=report['restored'])
+                raise RuntimeError(error or self.t('Anulowano autoryzację lub aktywacja nie powiodła się.','Authorization cancelled or activation failed.'))
             skipped = json.loads(result.stdout)['skipped']
             details = self.skipped_details(skipped)
             new = copy.deepcopy(self.data)
@@ -237,6 +271,12 @@ class Window(Gtk.ApplicationWindow):
             else:
                 new.pop('last_skipped_services', None)
             saved = self.commit_data(new)
+        except InputSafetyError as exc:
+            self.show_window()
+            self.message(self.t('Bluetooth pozostaje włączony', 'Bluetooth stays on'),
+                         self.input_warning(exc.roles, exc.restored), Gtk.MessageType.WARNING)
+            self.update_active_label()
+            return
         except Exception as e:
             self.show_window(); self.message(self.t('Błąd aktywacji','Activation error'),str(e),Gtk.MessageType.ERROR); self.update_active_label(); return
         self.refresh()
@@ -258,6 +298,9 @@ class Window(Gtk.ApplicationWindow):
             if activation.skipped:
                 detail += '\n\n' + self.t('Do pominięcia:', 'Will be skipped:') + '\n' + self.skipped_details(activation.skipped)
             title = self.t('Wstępna kontrola zakończona','Preliminary check complete')
+        except InputSafetyError as exc:
+            title = self.t('Nie można wyłączyć Bluetooth', 'Bluetooth cannot be turned off')
+            detail = self.input_warning(exc.roles)
         except Exception as e: title=self.t('Wymagana dalsza kontrola','Further review required'); detail=str(e)
         self.message(title,detail+'\n\n'+self.t('Test tylko do odczytu.','Read-only test.'))
     def delete_profile(self,*_):

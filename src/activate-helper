@@ -10,7 +10,9 @@ os.environ.update({"PATH":"/usr/sbin:/usr/bin:/sbin:/bin", "LANG":"C.UTF-8", "HO
 os.chdir("/")
 sys.path.insert(0, "/usr/lib/linux-mint-xfce-profile-manager")
 import service_backend
+from input_safety import InputSafetyError
 from power_backend import MODES
+from transaction import TransactionError
 
 def parse_profile(raw):
     if len(raw) > 8192:
@@ -47,5 +49,13 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        print(str(exc), file=sys.stderr)
+        cause = exc.__cause__ if isinstance(exc, TransactionError) else exc
+        if isinstance(cause, InputSafetyError):
+            print(json.dumps({
+                "error": "input-safety",
+                "roles": cause.roles,
+                "restored": not isinstance(exc, TransactionError) or not exc.rollback_errors,
+            }), file=sys.stderr)
+        else:
+            print(str(exc), file=sys.stderr)
         sys.exit(1)

@@ -17,3 +17,5 @@ Preview 10: the application preserves profile settings for missing services and 
 Preview 11: when stopping a service, the activation helper can proceed past a dependent explicitly scheduled to stop after confirming it is already inactive. This keeps the runtime check consistent with the validated stop order when CUPS discovery and Avahi are stopped together.
 
 Preview 12: stop the Avahi activation socket before its daemon. If systemd cancels that job, wait for stable unit states and retry once if necessary. Rollback waits briefly for units in transition before verifying restoration.
+
+Preview 13: checks that a keyboard and pointing device will remain available before turning Bluetooth off. A touchscreen counts as a pointing device. When Bluetooth input devices are connected, the activation helper confirms activity from the independent devices before applying changes. Input events are not stored.
