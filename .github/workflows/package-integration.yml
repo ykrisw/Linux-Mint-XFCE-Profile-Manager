@@ -78,6 +78,19 @@ jobs:
               printf '%s: %s\n' "$unit" "$actual"
               test "$actual" = "$state"
             done
+            for unit in avahi-daemon.service avahi-daemon.socket; do
+              if [ "$state" = inactive ]; then
+                test "$(systemctl show -p LoadState --value "$unit")" = masked
+                test "$(readlink "/etc/systemd/system/$unit")" = /dev/null
+                if sudo systemctl start "$unit"; then
+                  echo "Unexpected restart of profile-blocked $unit" >&2
+                  exit 1
+                fi
+              else
+                test "$(systemctl show -p LoadState --value "$unit")" = loaded
+                test ! -L "/etc/systemd/system/$unit"
+              fi
+            done
           done
 
       - name: Show service diagnostics on failure

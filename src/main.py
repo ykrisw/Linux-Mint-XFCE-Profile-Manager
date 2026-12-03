@@ -109,7 +109,7 @@ class Window(Gtk.ApplicationWindow):
         password_toggle.set_active(profile_password.KEY in self.data)
         self.password_toggle_handler = password_toggle.connect('toggled', self.set_password_protection)
         prefs.pack_start(password_toggle, False, False, 0)
-        about=Gtk.Label(label='Linux Mint XFCE Profile Manager\n'+self.t('Autor','Author')+': Krzysztof Wojciechowski\nMIT\n0.1.0 preview 16'); tabs.append_page(about,Gtk.Label(label=self.t('O programie','About')))
+        about=Gtk.Label(label='Linux Mint XFCE Profile Manager\n'+self.t('Autor','Author')+': Krzysztof Wojciechowski\nMIT\n0.1.0 preview 17'); tabs.append_page(about,Gtk.Label(label=self.t('O programie','About')))
         self.profiles.set_active(0); self.loading=False; self.load_profile(''); self.show_all(); self.update_dirty(); self.update_active_label()
     def autostart_path(self): return storage.PATH.parent.parent/'autostart/linux-mint-xfce-profile-manager.desktop'
     def set_autostart(self,w):

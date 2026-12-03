@@ -34,3 +34,6 @@ Preview 16 adds a profile switch for new USB connections. Turning it off
 does not disconnect existing devices. Turning it on allows new connections
 again. Reconnect a device that was plugged in while connections were blocked.
 USB is automatically restored if it is needed for essential input.
+
+Preview 17 prevents Avahi from being restarted while a profile has it turned
+off. The setting survives reboot and is released when a profile turns Avahi on.

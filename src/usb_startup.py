@@ -7,6 +7,7 @@ import sys
 
 from input_safety import ROLES, InputSafetyError, devices_from_udev, require_alternatives
 from usb_policy import UsbPolicy, run_locked
+from avahi_policy import AvahiPolicy
 
 
 STATE = Path("/var/lib/linux-mint-xfce-profile-manager/usb-disabled-ports.json")
@@ -131,6 +132,7 @@ def check_connections(*, startup):
 def run():
     if sys.argv[1:] == ["--release"]:
         UsbPolicy().enable()
+        AvahiPolicy().release()
     elif sys.argv[1:] == ["--check"]:
         check_connections(startup=False)
     elif not sys.argv[1:]:

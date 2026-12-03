@@ -9,7 +9,7 @@ From a clean checkout of the desired commit, build the DEB and run the
 automated tests from the repository root:
 
 ```sh
-./packaging/build-deb.sh /tmp/Linux-Mint-XFCE-Profile-Manager_0.1.0-preview16_all.deb
+./packaging/build-deb.sh /tmp/Linux-Mint-XFCE-Profile-Manager_0.1.0-preview17_all.deb
 python3 -B -m unittest discover -s tests
 ```
 
@@ -48,3 +48,9 @@ does not change a controller that was already blocking connections. The boot
 service reapplies the policy only when it detects built-in input. The safety
 timer restores access when the necessary input disappears during use. Both
 services use the same activation lock as the privileged profile helper.
+
+Preview 17 blocks both Avahi units before stopping them. This prevents socket
+and D-Bus activation from racing with the stop request. The Avahi block
+persists across reboot and is removed when a profile explicitly enables
+Avahi. Removing the application also removes its Avahi block. Existing
+administrator-created masks and local unit replacements are kept.

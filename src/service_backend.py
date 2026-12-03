@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, sleep
+from avahi_policy import AVAHI, AVAHI_UNITS, UNBLOCKED_INACTIVE, AvahiPolicy, reload_systemd
 from discovery import CANDIDATES
 from power_backend import PowerBackend
 from discovery import power_profiles
@@ -12,14 +13,13 @@ from transaction import Change, apply
 from usb_policy import USB, UsbInputSafetyError, UsbPolicy, require_usb_alternatives
 CUPS = "cups.service"
 BROWSED = "cups-browsed.service"
-AVAHI = "avahi-daemon.service"
 GROUP = (CUPS, "cups.socket", "cups.path")
 SPECIAL = frozenset({'wifi-radio','bluetooth-radio','lan-connection',USB})
 DEVICE_BACKED = frozenset({"iio-sensor-proxy.service", "ipp-usb.service", "usbmuxd.service"})
 STOP_RELATIONSHIPS = ("RequiredBy", "WantedBy", "BoundBy", "ConsistsOf", "TriggeredBy", "PropagatesStopTo")
 # Catalog keys are fixed; templates and arbitrary units are never accepted.
 PILOT = frozenset(CANDIDATES)
-GROUPS = {CUPS: GROUP, AVAHI: (AVAHI, 'avahi-daemon.socket'),
+GROUPS = {CUPS: GROUP, AVAHI: AVAHI_UNITS,
           'pcscd.service': ('pcscd.service','pcscd.socket'), 'gpsd.service': ('gpsd.service','gpsd.socket'),
           'docker.service': ('docker.service','docker.socket')}
 def members(key):
@@ -118,7 +118,8 @@ def read_unit(unit):
     props = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
     if props.get("LoadState") == "not-found":
         raise MissingUnit("Unit not installed: " + unit)
-    if result.returncode or props.get("LoadState") != "loaded":
+    owned_mask = unit in AVAHI_UNITS and props.get("LoadState") == "masked" and AvahiPolicy().owned(unit)
+    if result.returncode or (props.get("LoadState") != "loaded" and not owned_mask):
         raise RuntimeError("Cannot inspect: " + unit)
     return props
 
@@ -224,7 +225,12 @@ class ServiceBackend(PowerBackend):
             raise UnitInTransition("Unstable service state: " + key)
         if not states <= {"active", "inactive"}:
             raise RuntimeError("Unstable service state: " + key)
-        return next(iter(states)) if len(states) == 1 else "mixed"
+        if len(states) != 1:
+            return "mixed"
+        state = states.pop()
+        if key == AVAHI and state == "inactive" and not all(AvahiPolicy().owned(unit) for unit in AVAHI_UNITS):
+            return UNBLOCKED_INACTIVE
+        return state
 
     def read_stable(self, key):
         deadline = monotonic() + 4
@@ -254,7 +260,9 @@ class ServiceBackend(PowerBackend):
         if missing:
             raise missing[0]
         if desired == "active" and all(props.get("ActiveState") == "inactive" for props in units.values()):
-            for unit in units:
+            for unit, props in units.items():
+                if props.get("LoadState") == "masked":
+                    continue  # Validate start conditions after removing the app-owned mask.
                 try:
                     require_start_conditions(unit)
                 except StartUnavailable as exc:
@@ -275,13 +283,15 @@ class ServiceBackend(PowerBackend):
             if key == "bluetooth-radio" and value == "inactive" and state != value:
                 require_alternatives(self.input_devices())
             return
+        if key == AVAHI and value == "inactive":
+            AvahiPolicy().check_destinations()
         planned = planned or {}
         group = set(members(key))
         for unit in members(key):
             props = read_unit(unit)
             if props.get("ActiveState") not in ("active", "inactive"):
                 raise RuntimeError("Unstable service state: " + unit)
-            if props.get("ActiveState") == value:
+            if props.get("ActiveState") == value or props.get("LoadState") == "masked":
                 continue
             if props.get("CanStart" if value == "active" else "CanStop") != "yes":
                 raise RuntimeError("Service operation unavailable: " + unit)
@@ -334,9 +344,9 @@ class ServiceBackend(PowerBackend):
                         if dep in self.stop_targets and read_unit(dep).get("ActiveState") == "inactive":
                             continue
                         raise RuntimeError("Dependent unit requires review: " + dep)
-    def change_units(self, action, units):
+    def change_units(self, action, units, *, job_mode="fail"):
         result = subprocess.run(
-            ["/usr/bin/systemctl", "--no-ask-password", "--job-mode=fail", action, "--", *units],
+            ["/usr/bin/systemctl", "--no-ask-password", f"--job-mode={job_mode}", action, "--", *units],
             capture_output=True, text=True, timeout=120,
         )
         if result.returncode:
@@ -346,23 +356,41 @@ class ServiceBackend(PowerBackend):
                 raise UnitJobCancelled(error)
             raise RuntimeError(error or "Service operation refused")
 
-    def stop_avahi(self):
-        daemon, socket = members(AVAHI)
-        for attempt in range(2):
-            try:
-                self.change_units("stop", (socket,))
-                self.change_units("stop", (daemon,))
-                return
-            except UnitJobCancelled:
-                if attempt:
-                    raise
-                if self.read_stable(AVAHI) == "inactive":
-                    return
-                self.validate(AVAHI, "inactive")
+    def stop_avahi(self, *, restore_unblocked=False):
+        policy = AvahiPolicy()
+        added = policy.install()
+        try:
+            reload_systemd()
+            for unit in AVAHI_UNITS:
+                if read_unit(unit).get("LoadState") != "masked":
+                    raise RuntimeError("Avahi block is not effective: " + unit)
+            daemon, socket = AVAHI_UNITS
+            self.change_units("stop", (socket, daemon), job_mode="replace")
+        except Exception:
+            if policy.remove(added):
+                reload_systemd()
+            raise
+        if restore_unblocked and policy.remove():
+            reload_systemd()
+
+    def start_avahi(self):
+        policy = AvahiPolicy()
+        removed = policy.remove()
+        try:
+            if removed:
+                reload_systemd()
+            self.validate(AVAHI, "active")
+            self.change_units("start", AVAHI_UNITS)
+        except Exception:
+            if removed:
+                self.stop_avahi()
+            raise
 
     def write(self, key, value):
         if key == "power":
             return super().write(key, value)
+        if key == AVAHI and value == UNBLOCKED_INACTIVE:
+            return self.stop_avahi(restore_unblocked=True)
         self.validate(key, value)
         if key == "bluetooth-radio" and value == "inactive" and self.read(key) == "active":
             devices = self.input_devices()
@@ -374,8 +402,8 @@ class ServiceBackend(PowerBackend):
             require_usb_alternatives(self.usb_input_devices(), self.usb_blocked_transports, self.usb_confirmation or {})
             return self.usb.disable()
         if key in SPECIAL: return radio_write(key,value,self.lan_target() if key=="lan-connection" else None)
-        if key == AVAHI and value == "inactive":
-            return self.stop_avahi()
+        if key == AVAHI:
+            return self.stop_avahi() if value == "inactive" else self.start_avahi()
         self.change_units("start" if value == "active" else "stop", members(key))
 def supported(profile):
     services = profile.get("services")
@@ -466,15 +494,20 @@ def available_services():
                 state = backend.read(key)
             else:
                 units = {unit: read_unit(unit) for unit in members(key)}
-                if any(props.get("CanStart") != "yes" or props.get("CanStop") != "yes" for props in units.values()):
+                if any(
+                    props.get("LoadState") != "masked"
+                    and (props.get("CanStart") != "yes" or props.get("CanStop") != "yes")
+                    for props in units.values()
+                ):
                     continue
                 states = {props.get("ActiveState") for props in units.values()}
                 if len(states) != 1:
                     continue
                 state = states.pop()
                 if state == "inactive":
-                    for unit in units:
-                        require_start_conditions(unit)
+                    for unit, props in units.items():
+                        if props.get("LoadState") != "masked":
+                            require_start_conditions(unit)
             if state in ("active", "inactive"):
                 result[key] = state
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
