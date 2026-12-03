@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib
+import discovery
+import storage
+
+class Window(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Linux Mint XFCE Profile Manager")
+        self.set_default_size(640, 620)
+        self.set_border_width(16)
+        self.data = storage.load()
+        self.lang = self.data.get("language", "pl")
+        self.draft = {}
+        self.selected = None
+        self.switches = []
+        self.build()
+
+    def t(self, pl, en):
+        return en if self.lang == "en" else pl
+
+    def build(self):
+        old = self.get_child()
+        if old:
+            self.remove(old)
+        settings = Gtk.Settings.get_default()
+        theme = self.data.get("theme", "system")
+        if theme == "system":
+            settings.reset_property("gtk-application-prefer-dark-theme")
+        else:
+            settings.set_property("gtk-application-prefer-dark-theme", theme == "dark")
+        tabs = Gtk.Notebook()
+        self.add(tabs)
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        tabs.append_page(page, Gtk.Label(label=self.t("Profile", "Profiles")))
+        self.profiles = Gtk.ComboBoxText()
+        self.profiles.append("", self.t("Nowy profil", "New profile"))
+        for name in sorted(self.data["profiles"]):
+            self.profiles.append(name, name)
+        page.pack_start(self.profiles, False, False, 0)
+        self.name = Gtk.Entry()
+        self.name.set_placeholder_text(self.t("Nazwa profilu", "Profile name"))
+        page.pack_start(self.name, False, False, 0)
+        self.power = Gtk.ComboBoxText()
+        self.power.append("", self.t("Nie ustawiono", "Not set"))
+        try:
+            available = discovery.power_profiles()
+        except Exception:
+            available = []
+        for key, pl, en in (("performance","Wysoka wydajność","High performance"),("balanced","Zrównoważony","Balanced"),("power-saver","Oszczędzanie energii","Power saver")):
+            if key in available:
+                self.power.append(key, self.t(pl,en))
+        page.pack_start(self.power, False, False, 0)
+        page.pack_start(Gtk.Label(label=self.t("Opcjonalne funkcje — podgląd testowy", "Optional features — test preview")), False, False, 0)
+        scroll = Gtk.ScrolledWindow()
+        self.services = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        scroll.add(self.services)
+        page.pack_start(scroll, True, True, 0)
+        self.status = Gtk.Label()
+        self.status.set_line_wrap(True)
+        page.pack_start(self.status, False, False, 0)
+        actions = Gtk.Box(spacing=8)
+        page.pack_start(actions, False, False, 0)
+        for label, callback in ((self.t("Odśwież","Refresh"),self.refresh),(self.t("Zapisz","Save"),self.save_profile)):
+            b = Gtk.Button(label=label)
+            b.connect("clicked", callback)
+            actions.pack_start(b, True, True, 0)
+        activate = Gtk.Button(label=self.t("Aktywuj","Activate"))
+        activate.set_sensitive(False)
+        activate.set_tooltip_text(self.t("Aktywacja zablokowana do zakończenia testów bezpieczeństwa","Activation locked pending safety tests"))
+        actions.pack_start(activate, True, True, 0)
+        self.profiles.connect("changed", self.select_profile)
+        self.profiles.set_active(0)
+        prefs = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        tabs.append_page(prefs, Gtk.Label(label=self.t("Ustawienia","Settings")))
+        themes = Gtk.ComboBoxText()
+        for k, pl, en in (("system","Systemowy","System"),("light","Jasny","Light"),("dark","Ciemny","Dark")):
+            themes.append(k,self.t(pl,en))
+        themes.set_active_id(theme)
+        themes.connect("changed",lambda w:self.preference("theme",w.get_active_id()))
+        prefs.pack_start(themes,False,False,0)
+        languages = Gtk.ComboBoxText()
+        languages.append("pl","Polski")
+        languages.append("en","English")
+        languages.set_active_id(self.lang)
+        languages.connect("changed",lambda w:self.preference("language",w.get_active_id()))
+        prefs.pack_start(languages,False,False,0)
+        about = Gtk.Label(label="Linux Mint XFCE Profile Manager\n"+self.t("Autor","Author")+": Krzysztof Wojciechowski\nMIT\n"+self.t("Wersja rozwojowa","Development preview"))
+        tabs.append_page(about,Gtk.Label(label=self.t("O programie","About")))
+        self.show_all()
+
+    def preference(self,key,value):
+        self.data[key] = value
+        storage.save(self.data)
+        self.lang = self.data.get("language","pl")
+        self.build()
+
+    def select_profile(self,*args):
+        self.selected = self.profiles.get_active_id()
+        p = self.data["profiles"].get(self.selected,{})
+        self.draft = dict(p.get("services",{}))
+        self.name.set_text(self.selected or "")
+        if not self.power.set_active_id(p.get("power") or ""):
+            self.power.set_active(0)
+        self.refresh()
+
+    def refresh(self,*args):
+        for child in self.services.get_children():
+            self.services.remove(child)
+        try:
+            units = discovery.discover()
+        except Exception as exc:
+            self.status.set_text(self.t("Błąd odczytu: ","Discovery error: ")+str(exc))
+            return
+        for unit,state in units.items():
+            row = Gtk.Box(spacing=10)
+            label = Gtk.Label(label=discovery.CANDIDATES[unit][self.lang=="en"])
+            label.set_xalign(0)
+            row.pack_start(label,True,True,0)
+            indicator = Gtk.Label()
+            color = "#27843d" if state=="active" else "#c33a3a" if state=="inactive" else "#777777"
+            status = self.t("Aktywna","Active") if state=="active" else self.t("Nieaktywna","Inactive") if state=="inactive" else state
+            indicator.set_markup('<span foreground="'+color+'">'+GLib.markup_escape_text(status)+'</span>')
+            row.pack_start(indicator,False,False,0)
+            switch = Gtk.Switch()
+            switch.set_active(self.draft.get(unit,state=="active"))
+            switch.set_sensitive(state in ("active","inactive"))
+            switch.connect("notify::active",lambda w,p,u=unit:self.draft.__setitem__(u,w.get_active()))
+            row.pack_start(switch,False,False,0)
+            self.services.pack_start(row,False,False,0)
+        self.services.show_all()
+        self.status.set_text(self.t("Tryb testowy: zapis nie zmienia systemu.","Preview: saving does not change system settings."))
+
+    def save_profile(self,*args):
+        name = self.name.get_text().strip()
+        if not name or (name in self.data["profiles"] and name != self.selected):
+            self.status.set_text(self.t("Podaj unikalną nazwę.","Enter a unique name."))
+            return
+        if self.selected and self.selected != name:
+            self.data["profiles"].pop(self.selected,None)
+        self.data["profiles"][name] = {"power":self.power.get_active_id(),"services":dict(self.draft)}
+        storage.save(self.data)
+        self.build()
+        self.profiles.set_active_id(name)
+
+if __name__ == "__main__":
+    window = Window()
+    window.connect("destroy", Gtk.main_quit)
+    window.show_all()
+    Gtk.main()
