@@ -67,10 +67,16 @@ class Window(Gtk.Window):
         page.pack_start(self.profiles, False, False, 0)
         self.edit_status = Gtk.Label()
         self.edit_status.set_xalign(0)
-        page.pack_start(self.edit_status, False, False, 0)
+        self.name_row = Gtk.Stack()
+        self.name_row.add_named(self.edit_status, "saved")
         self.name = Gtk.Entry()
         self.name.set_placeholder_text(self.t("Nazwa profilu", "Profile name"))
-        page.pack_start(self.name, False, False, 0)
+        self.new_name_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.new_name_box.pack_start(self.name, True, True, 0)
+        self.new_edit_status = Gtk.Label()
+        self.new_name_box.pack_start(self.new_edit_status, False, False, 0)
+        self.name_row.add_named(self.new_name_box, "new")
+        page.pack_start(self.name_row, False, False, 0)
         self.power = Gtk.ComboBoxText()
         try:
             available = discovery.power_profiles()
@@ -125,6 +131,7 @@ class Window(Gtk.Window):
         about = Gtk.Label(label="Linux Mint XFCE Profile Manager\n"+self.t("Autor","Author")+": Krzysztof Wojciechowski\nMIT\n"+self.t("Wersja rozwojowa","Development preview"))
         tabs.append_page(about,Gtk.Label(label=self.t("O programie","About")))
         self.show_all()
+        self.update_dirty()
 
     def preference(self,key,value):
         self.data[key] = value
@@ -207,6 +214,7 @@ class Window(Gtk.Window):
     def show_window(self, *args):
         self.get_child().set_current_page(0)
         self.show_all()
+        self.update_dirty()
         self.deiconify()
         self.present()
         self.refresh()
@@ -272,6 +280,8 @@ class Window(Gtk.Window):
         if self.loading or self.baseline is None:
             return
         name = self.name.get_text().strip() or self.t("Nowy profil","New profile")
+        self.name_row.set_visible_child_name("saved" if self.selected else "new")
+        self.new_edit_status.set_markup("<span foreground=\'#d58b35\'>" + self.t("Niezapisane zmiany","Unsaved changes") + "</span>" if self.dirty() else "")
         if self.dirty():
             self.edit_status.set_markup("<b>" + GLib.markup_escape_text(name + " *") + "</b>  <span foreground='#d58b35'>" + self.t("Niezapisane zmiany","Unsaved changes") + "</span>")
         else:
