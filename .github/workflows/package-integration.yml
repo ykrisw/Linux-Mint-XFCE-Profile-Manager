@@ -61,6 +61,25 @@ jobs:
           sudo "$helper" "$off"
           test "$(systemctl show -p ActiveState --value rsync.service)" = inactive
 
+      - name: Stop and restore CUPS and Avahi together
+        run: |
+          test "${RUNNER_ENVIRONMENT}" = github-hosted
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cups cups-browsed avahi-daemon
+          units=(cups.service cups.socket cups.path cups-browsed.service avahi-daemon.service avahi-daemon.socket)
+          sudo systemctl start "${units[@]}"
+          systemctl show -p Wants --value cups-browsed.service | tr ' ' '\n' | grep -Fx avahi-daemon.service
+          helper=/usr/lib/linux-mint-xfce-profile-manager/activate-helper
+          mode="$(powerprofilesctl get)"
+          for state in inactive active; do
+            request="$(python3 -c 'import json,sys; wanted=sys.argv[2]=="active"; print(json.dumps({"power":sys.argv[1],"skip_unavailable":True,"services":{"avahi-daemon.service":wanted,"cups.service":wanted,"cups-browsed.service":wanted}}))' "$mode" "$state")"
+            sudo "$helper" "$request" | python3 -c 'import json,sys; assert json.load(sys.stdin) == {"skipped": {}}'
+            for unit in "${units[@]}"; do
+              actual="$(systemctl show -p ActiveState --value "$unit")"
+              printf '%s: %s\n' "$unit" "$actual"
+              test "$actual" = "$state"
+            done
+          done
+
       - name: Show service diagnostics on failure
         if: failure()
-        run: journalctl -u rsync.service -u power-profiles-daemon.service -n 50 --no-pager
+        run: journalctl -u rsync.service -u power-profiles-daemon.service -u cups.service -u cups-browsed.service -u avahi-daemon.service -n 50 --no-pager

@@ -100,7 +100,7 @@ class Window(Gtk.ApplicationWindow):
         languages=Gtk.ComboBoxText(); languages.append('pl','Polski'); languages.append('en','English'); languages.set_active_id(self.lang); languages.connect('changed',lambda w:self.preference('language',w.get_active_id())); prefs.pack_start(languages,False,False,0)
         tray=Gtk.CheckButton(label=self.t('Wyświetl ikonę obok zegara','Show system tray icon')); tray.set_active(self.data.get('tray',False)); tray.connect('toggled',lambda w:self.preference('tray',w.get_active())); prefs.pack_start(tray,False,False,0)
         autostart=Gtk.CheckButton(label=self.t('Uruchamiaj aplikację po zalogowaniu','Start application at login')); autostart.set_active(self.autostart_path().is_file()); autostart.connect('toggled',self.set_autostart); prefs.pack_start(autostart,False,False,0)
-        about=Gtk.Label(label='Linux Mint XFCE Profile Manager\n'+self.t('Autor','Author')+': Krzysztof Wojciechowski\nMIT\n0.1.0 preview 10'); tabs.append_page(about,Gtk.Label(label=self.t('O programie','About')))
+        about=Gtk.Label(label='Linux Mint XFCE Profile Manager\n'+self.t('Autor','Author')+': Krzysztof Wojciechowski\nMIT\n0.1.0 preview 11'); tabs.append_page(about,Gtk.Label(label=self.t('O programie','About')))
         self.profiles.set_active(0); self.loading=False; self.load_profile(''); self.show_all(); self.update_dirty(); self.update_active_label()
     def autostart_path(self): return storage.PATH.parent.parent/'autostart/linux-mint-xfce-profile-manager.desktop'
     def set_autostart(self,w):

@@ -12,6 +12,7 @@ BROWSED = "cups-browsed.service"
 GROUP = (CUPS, "cups.socket", "cups.path")
 SPECIAL = frozenset({'wifi-radio','bluetooth-radio','lan-connection'})
 DEVICE_BACKED = frozenset({"iio-sensor-proxy.service", "ipp-usb.service", "usbmuxd.service"})
+STOP_RELATIONSHIPS = ("RequiredBy", "WantedBy", "BoundBy", "ConsistsOf", "TriggeredBy", "PropagatesStopTo")
 # Catalog keys are fixed; templates and arbitrary units are never accepted.
 PILOT = frozenset(CANDIDATES)
 GROUPS = {CUPS: GROUP, 'avahi-daemon.service': ('avahi-daemon.service','avahi-daemon.socket'),
@@ -138,6 +139,20 @@ def require_start_conditions(unit):
 class ServiceBackend(PowerBackend):
     def __init__(self):
         self.lan = None
+        self.stop_targets = frozenset()
+
+    def apply_changes(self, changes):
+        previous_targets = self.stop_targets
+        self.stop_targets = frozenset(
+            unit for change in changes
+            if change.value == "inactive" and change.key not in SPECIAL
+            for unit in members(change.key)
+        )
+        try:
+            return apply(changes, self)
+        finally:
+            self.stop_targets = previous_targets
+
     def lan_target(self):
         if self.lan is None:
             self.lan = lan_device()
@@ -230,13 +245,15 @@ class ServiceBackend(PowerBackend):
                             raise RuntimeError("Conflicting unit: " + dep)
                 require_start_conditions(unit)
             else:
-                for field in ("RequiredBy", "WantedBy", "BoundBy", "ConsistsOf", "TriggeredBy", "PropagatesStopTo"):
+                for field in STOP_RELATIONSHIPS:
                     for dep in props.get(field, "").split():
                         if dep in group:
                             continue
                         if field == "WantedBy" and dep in ("multi-user.target", "printer.target", "sockets.target", "paths.target", "timers.target", "graphical.target"):
                             continue
                         if planned.get(dep) == "inactive" or (dep == BROWSED and key == CUPS and self.read(dep) == "inactive"):
+                            continue
+                        if dep in self.stop_targets and read_unit(dep).get("ActiveState") == "inactive":
                             continue
                         raise RuntimeError("Dependent unit requires review: " + dep)
     def write(self, key, value):
@@ -317,7 +334,7 @@ def plan(profile, backend):
 def activate(profile, backend=None, *, skip_unavailable=False):
     backend = backend or ServiceBackend()
     result = prepare_activation(profile, backend, skip_unavailable=skip_unavailable)
-    previous = apply(result.changes, backend)
+    previous = backend.apply_changes(result.changes) if isinstance(backend, ServiceBackend) else apply(result.changes, backend)
     return result.skipped if skip_unavailable else previous
 
 def available_services():
