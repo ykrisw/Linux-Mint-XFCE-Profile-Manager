@@ -93,6 +93,23 @@ jobs:
             done
           done
 
+      - name: Apply a profile when colord is started by an earlier service
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          test "${RUNNER_ENVIRONMENT}" = github-hosted
+          sudo apt-get install -y --no-install-recommends colord
+          sudo systemctl stop cups-browsed.service cups.service cups.socket cups.path rsync.service colord.service
+          test "$(systemctl show -p ActiveState --value colord.service)" = inactive
+          sudo install -d /run/systemd/system/rsync.service.d
+          printf '[Service]\nExecStartPost=/usr/bin/systemctl start colord.service\n' |
+            sudo tee /run/systemd/system/rsync.service.d/activate-colord.conf >/dev/null
+          sudo systemctl daemon-reload
+          mode="$(powerprofilesctl get)"
+          request="$(python3 -c 'import json,sys; print(json.dumps({"power":sys.argv[1],"services":{"rsync.service":True,"colord.service":True}}))' "$mode")"
+          sudo /usr/lib/linux-mint-xfce-profile-manager/activate-helper "$request"
+          systemctl is-active rsync.service colord.service
+
       - name: Show service diagnostics on failure
         if: failure()
-        run: journalctl -u rsync.service -u power-profiles-daemon.service -u cups.service -u cups-browsed.service -u avahi-daemon.service -n 50 --no-pager
+        run: journalctl -u rsync.service -u power-profiles-daemon.service -u cups.service -u cups-browsed.service -u avahi-daemon.service -u colord.service -n 50 --no-pager

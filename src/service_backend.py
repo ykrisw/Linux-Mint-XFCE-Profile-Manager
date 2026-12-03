@@ -111,17 +111,53 @@ class ProfilePlan:
     changes: list[Change]
     skipped: dict[str, str]
 
-def read_unit(unit):
-    result = subprocess.run(
-        ["/usr/bin/systemctl", "show", "--property=LoadState,ActiveState,Type,CanStart,CanStop,Requires,Wants,Requisite,BindsTo,RequiredBy,WantedBy,BoundBy,ConsistsOf,TriggeredBy,After,Conflicts,ConflictedBy,PropagatesStopTo", "--", unit],
-        capture_output=True, text=True, timeout=10)
-    props = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+UNIT_PROPERTIES = "Id,Names,LoadState,ActiveState,Type,CanStart,CanStop,Requires,Wants,Requisite,BindsTo,RequiredBy,WantedBy,BoundBy,ConsistsOf,TriggeredBy,After,Conflicts,ConflictedBy,PropagatesStopTo"
+
+
+def query_units(units):
+    return subprocess.run(
+        ["/usr/bin/systemctl", "show", f"--property={UNIT_PROPERTIES}", "--", *units],
+        capture_output=True, text=True, timeout=10,
+    )
+
+
+def unit_properties(text):
+    return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+
+
+def checked_unit(unit, props):
     if props.get("LoadState") == "not-found":
         raise MissingUnit("Unit not installed: " + unit)
     owned_mask = unit in AVAHI_UNITS and props.get("LoadState") == "masked" and AvahiPolicy().owned(unit)
-    if result.returncode or (props.get("LoadState") != "loaded" and not owned_mask):
+    if props.get("LoadState") != "loaded" and not owned_mask:
         raise RuntimeError("Cannot inspect: " + unit)
     return props
+
+
+def read_unit(unit):
+    result = query_units((unit,))
+    properties = checked_unit(unit, unit_properties(result.stdout))
+    if result.returncode:
+        raise RuntimeError("Cannot inspect: " + unit)
+    return properties
+
+
+def read_unit_batch(units):
+    if not units:
+        return {}
+    result = query_units(sorted(units))
+    batch = {}
+    for section in result.stdout.split("\n\n"):
+        props = unit_properties(section)
+        names = set(props.get("Names", "").split())
+        if props.get("Id"):
+            names.add(props["Id"])
+        for name in names:
+            batch[name] = props
+    if not batch and result.returncode:
+        raise RuntimeError(result.stderr.strip() or "Cannot inspect system services")
+    return batch
+
 
 def require_supported_device(unit):
     properties = cmd("/usr/bin/udevadm", "info", "--export-db", timeout=5)
@@ -212,6 +248,9 @@ class ServiceBackend(PowerBackend):
         if self.lan is None:
             self.lan = lan_device()
         return self.lan
+    def reconciles_service_state(self, key):
+        return key in PILOT and key not in SPECIAL and key != AVAHI
+
     def read(self, key):
         if key == "power":
             return super().read(key)
@@ -220,7 +259,19 @@ class ServiceBackend(PowerBackend):
         if key == USB:
             return self.usb.read()
         if key in SPECIAL: return radio_read(key, self.lan_target() if key=="lan-connection" else None)
-        states = {read_unit(unit).get("ActiveState") for unit in members(key)}
+        return self.read_service_state(key, read_unit)
+
+    def read_many(self, keys):
+        units = {unit for key in keys if key in PILOT and key not in SPECIAL for unit in members(key)}
+        batch = read_unit_batch(units)
+        return {
+            key: self.read_service_state(key, lambda unit: checked_unit(unit, batch.get(unit, {})))
+            if key in PILOT and key not in SPECIAL else self.read(key)
+            for key in keys
+        }
+
+    def read_service_state(self, key, inspect):
+        states = {inspect(unit).get("ActiveState") for unit in members(key)}
         if states.intersection({"activating", "deactivating", "reloading", "refreshing"}):
             raise UnitInTransition("Unstable service state: " + key)
         if not states <= {"active", "inactive"}:
@@ -484,6 +535,8 @@ def activate(profile, backend=None, *, skip_unavailable=False):
 def available_services():
     result = {}
     backend = ServiceBackend()
+    units = {unit for key in CANDIDATES if key not in SPECIAL for unit in members(key)}
+    batch = read_unit_batch(units)
     for key in CANDIDATES:
         try:
             if key == USB and not backend.usb.available():
@@ -493,7 +546,7 @@ def available_services():
             if key in SPECIAL:
                 state = backend.read(key)
             else:
-                units = {unit: read_unit(unit) for unit in members(key)}
+                units = {unit: checked_unit(unit, batch.get(unit, {})) for unit in members(key)}
                 if any(
                     props.get("LoadState") != "masked"
                     and (props.get("CanStart") != "yes" or props.get("CanStop") != "yes")

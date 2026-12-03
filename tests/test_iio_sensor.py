@@ -13,7 +13,7 @@ IIO = "iio-sensor-proxy.service"
 
 class IioSensorTests(unittest.TestCase):
     def setUp(self):
-        self.properties = {"ActiveState": "inactive", "CanStart": "yes", "CanStop": "yes"}
+        self.properties = {"LoadState": "loaded", "ActiveState": "inactive", "CanStart": "yes", "CanStop": "yes"}
         self.udev_output = ""
 
     def run_probe(self, *args, timeout):
@@ -40,6 +40,7 @@ class IioSensorTests(unittest.TestCase):
     def test_catalogue_tracks_detected_sensors(self):
         with (
             patch("service_backend.CANDIDATES", {IIO: None}),
+            patch("service_backend.read_unit_batch", return_value={IIO: self.properties}),
             patch("service_backend.read_unit", return_value=self.properties),
             patch("service_backend.cmd", side_effect=self.run_probe),
         ):
@@ -53,6 +54,7 @@ class IioSensorTests(unittest.TestCase):
         self.properties["ActiveState"] = "active"
         with (
             patch("service_backend.CANDIDATES", {IIO: None}),
+            patch("service_backend.read_unit_batch", return_value={IIO: self.properties}),
             patch("service_backend.read_unit", return_value=self.properties),
             patch("service_backend.cmd") as probe,
         ):

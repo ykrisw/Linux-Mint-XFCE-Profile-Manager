@@ -13,11 +13,19 @@ def apply(changes, backend):
         raise ValueError("Duplicate transaction key")
     before = {c.key: backend.read(c.key) for c in changes}
     attempted = []
+    reconciles = getattr(backend, "reconciles_service_state", lambda _key: False)
+    read_stable = getattr(backend, "read_stable", backend.read)
     try:
         for c in changes:
-            if backend.read(c.key) != before[c.key]:
-                raise RuntimeError("State changed before operation: " + c.key)
-            if before[c.key] == c.value:
+            reconciles_state = reconciles(c.key)
+            current = (read_stable if reconciles_state else backend.read)(c.key)
+            if current != before[c.key]:
+                if not reconciles_state or current != c.value:
+                    raise RuntimeError("State changed before operation: " + c.key)
+                if attempted:
+                    attempted.append(c.key)
+                continue
+            if current == c.value:
                 continue
             attempted.append(c.key)
             backend.write(c.key, c.value)
@@ -28,7 +36,6 @@ def apply(changes, backend):
                 raise RuntimeError("Final verification failed: " + c.key)
     except Exception as exc:
         errors = []
-        read_stable = getattr(backend, "read_stable", backend.read)
         for key in reversed(attempted):
             try:
                 if read_stable(key) != before[key]:

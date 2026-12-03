@@ -41,3 +41,7 @@ off. The setting survives reboot and is released when a profile turns Avahi on.
 Preview 18 saves displayed, manageable settings even when their switches
 were not changed. Existing profiles retain their saved settings until
 they are saved again. Check Profile shows settings missing from a profile.
+
+Preview 19 keeps the window responsive while checking or applying profiles.
+A systemd service reaching its requested state during activation is no
+longer reported as a failed change.

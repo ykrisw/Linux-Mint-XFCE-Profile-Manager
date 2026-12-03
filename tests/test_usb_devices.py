@@ -15,7 +15,7 @@ USBMUX = "usbmuxd.service"
 class UsbDevicesTests(unittest.TestCase):
     def test_catalogue_requires_a_matching_device_and_tracks_changes(self):
         output = "E: ID_USB_INTERFACES=:070102:\nE: SYSTEMD_WANTS=not-usbmuxd.service"
-        props = {"ActiveState": "inactive", "CanStart": "yes", "CanStop": "yes"}
+        props = {"LoadState": "loaded", "ActiveState": "inactive", "CanStart": "yes", "CanStop": "yes"}
 
         def command(*args, timeout):
             if args == ("/usr/bin/udevadm", "info", "--export-db"):
@@ -25,6 +25,7 @@ class UsbDevicesTests(unittest.TestCase):
 
         with (
             patch("service_backend.CANDIDATES", {IPP: None, USBMUX: None}),
+            patch("service_backend.read_unit_batch", return_value={IPP: props, USBMUX: props}),
             patch("service_backend.read_unit", return_value=props),
             patch("service_backend.cmd", side_effect=command),
         ):

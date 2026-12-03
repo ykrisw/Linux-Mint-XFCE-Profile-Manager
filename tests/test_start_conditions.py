@@ -15,7 +15,7 @@ RSYNC = "rsync.service"
 
 class StartConditionsTests(unittest.TestCase):
     def setUp(self):
-        self.unit = {"ActiveState": "inactive", "CanStart": "yes", "CanStop": "yes"}
+        self.unit = {"LoadState": "loaded", "ActiveState": "inactive", "CanStart": "yes", "CanStop": "yes"}
         self.analysis = SimpleNamespace(
             returncode=1,
             stdout="",
@@ -40,6 +40,7 @@ class StartConditionsTests(unittest.TestCase):
     def test_service_reappears_when_its_condition_becomes_true(self):
         with (
             patch("service_backend.CANDIDATES", {RSYNC: None}),
+            patch("service_backend.read_unit_batch", return_value={RSYNC: self.unit}),
             patch("service_backend.read_unit", return_value=self.unit),
             patch("service_backend.subprocess.run", return_value=self.analysis),
         ):
@@ -51,6 +52,7 @@ class StartConditionsTests(unittest.TestCase):
         self.unit["ActiveState"] = "active"
         with (
             patch("service_backend.CANDIDATES", {RSYNC: None}),
+            patch("service_backend.read_unit_batch", return_value={RSYNC: self.unit}),
             patch("service_backend.read_unit", return_value=self.unit),
             patch("service_backend.subprocess.run") as run,
         ):
@@ -61,6 +63,7 @@ class StartConditionsTests(unittest.TestCase):
     def test_condition_tool_timeout_prevents_advertising_the_service(self):
         with (
             patch("service_backend.CANDIDATES", {RSYNC: None}),
+            patch("service_backend.read_unit_batch", return_value={RSYNC: self.unit}),
             patch("service_backend.read_unit", return_value=self.unit),
             patch("service_backend.subprocess.run", side_effect=subprocess.TimeoutExpired("systemd-analyze", 5)),
         ):

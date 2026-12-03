@@ -31,13 +31,21 @@ class Window(Gtk.ApplicationWindow):
         self.draft={}
         self.switch_baseline={}
         self.last_units=None
+        self.catalog_refreshing = False
+        self.catalog_refresh_pending = False
+        self.closed = False
         self.tray=None
         self.system_theme=Gtk.Settings.get_default().get_property('gtk-theme-name')
         self.connect('delete-event',self.on_close)
         self.build()
         self.update_tray()
         self.timer=GLib.timeout_add_seconds(10,self.auto_refresh)
-        self.connect('destroy',lambda *_: GLib.source_remove(self.timer))
+        self.connect('destroy', self.stop_refresh)
+
+    def stop_refresh(self, *_):
+        self.closed = True
+        GLib.source_remove(self.timer)
+
     def t(self,pl,en): return en if self.lang=='en' else pl
     def commit_data(self,new):
         try:
@@ -69,7 +77,7 @@ class Window(Gtk.ApplicationWindow):
         else:
             s.set_property('gtk-theme-name',target); s.set_property('gtk-application-prefer-dark-theme',mode=='dark')
     def build(self):
-        self.loading=True; self.baseline=None; self.last_units=None
+        self.loading=True; self.baseline=None
         if self.get_child(): self.remove(self.get_child())
         self.apply_theme(); tabs=Gtk.Notebook(); self.add(tabs)
         page=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=10)
@@ -109,7 +117,7 @@ class Window(Gtk.ApplicationWindow):
         password_toggle.set_active(profile_password.KEY in self.data)
         self.password_toggle_handler = password_toggle.connect('toggled', self.set_password_protection)
         prefs.pack_start(password_toggle, False, False, 0)
-        about=Gtk.Label(label='Linux Mint XFCE Profile Manager\n'+self.t('Autor','Author')+': Krzysztof Wojciechowski\nMIT\n0.1.0 preview 18'); tabs.append_page(about,Gtk.Label(label=self.t('O programie','About')))
+        about=Gtk.Label(label='Linux Mint XFCE Profile Manager\n'+self.t('Autor','Author')+': Krzysztof Wojciechowski\nMIT\n0.1.0 preview 19'); tabs.append_page(about,Gtk.Label(label=self.t('O programie','About')))
         self.profiles.set_active(0); self.loading=False; self.load_profile(''); self.show_all(); self.update_dirty(); self.update_active_label()
     def autostart_path(self): return storage.PATH.parent.parent/'autostart/linux-mint-xfce-profile-manager.desktop'
     def set_autostart(self,w):
@@ -248,11 +256,42 @@ class Window(Gtk.ApplicationWindow):
         if unit not in original and value==self.switch_baseline.get(unit): self.draft.pop(unit,None)
         else: self.draft[unit]=value
         self.update_dirty()
-    def refresh(self,*_,automatic=False):
-        try: units=service_backend.available_services()
-        except Exception as e: self.status.set_text(self.t('Błąd odczytu: ','Discovery error: ')+str(e)); return
-        if automatic and units==self.last_units: return
-        self.last_units=units
+    def refresh(self, *_, automatic=False):
+        if self.last_units is None:
+            try:
+                self.paint_services(service_backend.available_services())
+            except Exception as exc:
+                self.status.set_text(self.t('Błąd odczytu: ', 'Discovery error: ') + str(exc))
+            return
+        if not automatic:
+            self.paint_services(self.last_units)
+        if self.catalog_refreshing:
+            self.catalog_refresh_pending |= not automatic
+            return
+        self.catalog_refreshing = True
+
+        def scan():
+            try:
+                units = service_backend.available_services()
+            except Exception:
+                units = None
+            GLib.idle_add(self.finish_refresh, units)
+
+        Thread(target=scan, daemon=True).start()
+
+    def finish_refresh(self, units):
+        self.catalog_refreshing = False
+        if self.closed:
+            return False
+        if self.catalog_refresh_pending:
+            self.catalog_refresh_pending = False
+            self.refresh(automatic=True)
+        elif units is not None and units != self.last_units:
+            self.paint_services(units)
+        return False
+
+    def paint_services(self, units):
+        self.last_units = units
         self.switch_baseline = {
             unit: state == 'active' for unit, state in units.items()
             if unit in service_backend.PILOT and state in ('active', 'inactive')
@@ -282,16 +321,26 @@ class Window(Gtk.ApplicationWindow):
             switch.connect('notify::active',self.switch_changed,unit); row.pack_start(switch,False,False,0); self.services.pack_start(row,False,False,0)
         self.services.show_all()
     def auto_refresh(self):
-        if self.get_visible(): self.refresh(automatic=True); self.update_active_label()
+        if self.get_visible():
+            self.refresh(automatic=True)
+            self.update_active_label()
         return True
     def can_activate(self,name):
         p=self.data['profiles'].get(name); return bool(p and service_backend.supported(p) and p.get('power') in self.labels)
     def update_active_label(self):
         name=self.data.get('last_power_profile'); p=self.data['profiles'].get(name,{})
         skipped = self.data.get('last_skipped_services', [])
+        current = None
         try:
-            b=service_backend.ServiceBackend(); current=b.read('power'); matches=self.can_activate(name) and p.get('power')==current and all(b.read(k)==('active' if v else 'inactive') for k,v in p.get('services',{}).items() if k not in skipped)
-        except Exception: current=None; matches=False
+            backend = service_backend.ServiceBackend()
+            current = backend.read('power')
+            matches = self.can_activate(name) and p.get('power') == current
+            if matches:
+                expected = {key: 'active' if value else 'inactive'
+                            for key, value in p.get('services', {}).items() if key not in skipped}
+                matches = backend.read_many(expected) == expected
+        except Exception:
+            matches = False
         label = name if matches else self.t('brak potwierdzonego', 'none verified')
         if matches and skipped:
             label += self.t(' (częściowo zastosowany)', ' (partially applied)')
@@ -338,16 +387,15 @@ class Window(Gtk.ApplicationWindow):
         )
         return reason + '\n\n' + ending
 
-    def run_activation_with_input_notice(self, command):
+    def run_system_task(self, title, message, task):
         dialog = Gtk.Dialog(
-            title=self.t('Aktywowanie profilu', 'Applying profile'),
-            transient_for=self, modal=True, destroy_with_parent=True,
+            title=title, transient_for=self, modal=True, destroy_with_parent=True,
         )
         dialog.connect('delete-event', lambda *_: True)
         content = dialog.get_content_area()
         content.set_border_width(18)
         content.set_spacing(8)
-        text = Gtk.Label(label=self.t('Oczekiwanie na autoryzację systemu…', 'Waiting for system authorization…'),
+        text = Gtk.Label(label=message,
                          xalign=0, wrap=True, max_width_chars=56)
         content.pack_start(text, False, False, 0)
         result = []
@@ -370,25 +418,15 @@ class Window(Gtk.ApplicationWindow):
             dialog.response(Gtk.ResponseType.OK)
             return False
 
-        def activate_in_background():
+        def work():
             try:
-                with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
-                    errors = []
-                    for line in process.stderr:
-                        if line.startswith(INPUT_CHECK_PREFIX):
-                            transport = line.removeprefix(INPUT_CHECK_PREFIX).strip()
-                            if transport in {'usb', 'bluetooth', 'usb-and-bluetooth'}:
-                                GLib.idle_add(input_ready, transport)
-                                continue
-                        errors.append(line)
-                    stdout = process.stdout.read()
-                    outcome = subprocess.CompletedProcess(command, process.wait(), stdout, ''.join(errors))
+                outcome = task(lambda transport: GLib.idle_add(input_ready, transport))
             except Exception as exc:
                 outcome = exc
             GLib.idle_add(finish, outcome)
 
         dialog.show_all()
-        Thread(target=activate_in_background, daemon=True).start()
+        Thread(target=work, daemon=True).start()
         try:
             while not result:
                 dialog.run()
@@ -399,6 +437,37 @@ class Window(Gtk.ApplicationWindow):
             raise outcome
         return outcome
 
+    def run_activation_with_input_notice(self, command):
+        def apply_profile(notify):
+            with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+                errors = []
+                for line in process.stderr:
+                    if line.startswith(INPUT_CHECK_PREFIX):
+                        transport = line.removeprefix(INPUT_CHECK_PREFIX).strip()
+                        if transport in {'usb', 'bluetooth', 'usb-and-bluetooth'}:
+                            notify(transport)
+                            continue
+                    errors.append(line)
+                stdout = process.stdout.read()
+                return subprocess.CompletedProcess(command, process.wait(), stdout, ''.join(errors))
+
+        return self.run_system_task(
+            self.t('Aktywowanie profilu', 'Applying profile'),
+            self.t('Oczekiwanie na autoryzację i zastosowanie profilu…',
+                   'Waiting for authorization and applying the profile…'),
+            apply_profile,
+        )
+
+    def inspect_activation(self, profile):
+        backend = service_backend.ServiceBackend()
+        plan = service_backend.prepare_activation(profile, backend, skip_unavailable=True)
+        services = profile['services']
+        usb_off = services.get(USB) is False and USB not in plan.skipped and backend.read(USB) == 'active'
+        bluetooth_off = services.get('bluetooth-radio') is False and backend.read('bluetooth-radio') == 'active'
+        input_notice = usb_off or (bluetooth_off and
+                                   any(device.bus in {'bluetooth', 'unknown'} for device in backend.input_devices()))
+        return usb_off, input_notice
+
     def activate(self,name):
         if not self.can_activate(name): return
         p=self.data['profiles'][name]
@@ -407,25 +476,23 @@ class Window(Gtk.ApplicationWindow):
                 self.t('Podaj hasło, aby aktywować profil', 'Enter the password to apply the profile'),
             ):
                 return
-            # Catch unavailable settings before requesting administrator authorization.
-            backend = service_backend.ServiceBackend()
-            plan = service_backend.prepare_activation(p, backend, skip_unavailable=True)
-            input_notice = False
+            self.status.set_text('')
+            usb_off, input_notice = self.run_system_task(
+                self.t('Sprawdzanie profilu', 'Checking profile'),
+                self.t('Sprawdzanie stanu usług…', 'Checking service state…'),
+                lambda _notify: self.inspect_activation(p),
+            )
             if p['services']:
                 details = self.t('Zmiany mogą przerwać drukowanie, połączenia sieciowe i dostęp do urządzeń.',
                                  'Changes may interrupt printing, network connections and device access.')
                 if p['services'].get('lan-connection') is False or p['services'].get('wifi-radio') is False:
                     details += '\n\n' + self.t('Jeśli ten komputer zapewnia internet innym urządzeniom, sprawdź, czy mogą korzystać z innego połączenia.',
                                                 'If this computer provides internet access to other devices, check that they have another connection.')
-                usb_off = p['services'].get(USB) is False and USB not in plan.skipped and backend.read(USB) == 'active'
                 if usb_off:
-                    input_notice = True
                     details += '\n\n' + self.t(
                         'USB zablokuje nowe połączenia. Podłączone dyski i inne urządzenia będą działać do odpięcia.',
                         'USB will block new connections. Connected drives and other devices will keep working until unplugged.',
                     )
-                if not usb_off and p['services'].get('bluetooth-radio') is False and backend.read('bluetooth-radio') == 'active':
-                    input_notice = any(device.bus in {'bluetooth', 'unknown'} for device in backend.input_devices())
                 if not self.confirm(self.t('Zastosować profil?', 'Apply profile?'), details):
                     return
             request = json.dumps({'power': p['power'], 'services': p['services'], 'skip_unavailable': True})
@@ -433,7 +500,12 @@ class Window(Gtk.ApplicationWindow):
             if input_notice:
                 result = self.run_activation_with_input_notice(command)
             else:
-                result = subprocess.run(command, capture_output=True, text=True)
+                result = self.run_system_task(
+                    self.t('Aktywowanie profilu', 'Applying profile'),
+                    self.t('Oczekiwanie na autoryzację i zastosowanie profilu…',
+                           'Waiting for authorization and applying the profile…'),
+                    lambda _notify: subprocess.run(command, capture_output=True, text=True),
+                )
             if result.returncode:
                 error = result.stderr.strip()
                 try:
@@ -479,11 +551,21 @@ class Window(Gtk.ApplicationWindow):
         else:
             self.status.set_text(self.t('Profil zastosowany.', 'Profile applied.'))
     def check_profile(self,*_):
-        p={'power':self.power.get_active_id(),'services':self.draft}
+        profile = {'power': self.power.get_active_id(), 'services': dict(self.draft)}
+
+        def inspect(_notify):
+            backend = service_backend.ServiceBackend()
+            activation = service_backend.prepare_activation(profile, backend, skip_unavailable=True)
+            states = backend.read_many([change.key for change in activation.changes])
+            return activation, states
+
         try:
-            b = service_backend.ServiceBackend()
-            activation = service_backend.prepare_activation(p, b, skip_unavailable=True)
-            detail = '\n'.join(c.key+': '+b.read(c.key)+' → '+c.value for c in activation.changes)
+            activation, states = self.run_system_task(
+                self.t('Sprawdzanie profilu', 'Checking profile'),
+                self.t('Sprawdzanie stanu usług…', 'Checking service state…'),
+                inspect,
+            )
+            detail = '\n'.join(c.key + ': ' + states[c.key] + ' → ' + c.value for c in activation.changes)
             if activation.skipped:
                 detail += '\n\n' + self.t('Do pominięcia:', 'Will be skipped:') + '\n' + self.skipped_details(activation.skipped)
             not_saved = self.switch_baseline.keys() - self.draft.keys()

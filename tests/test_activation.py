@@ -46,6 +46,11 @@ class ActivationTests(unittest.TestCase):
         with patch.dict(sys.modules, modules):
             cls.window_type = runpy.run_path(str(SRC / "main.py"))["Window"]
 
+    def activate_window(self, window, name):
+        window.run_system_task.side_effect = lambda _title, _message, task: task(lambda _event: None)
+        window.inspect_activation.side_effect = lambda profile: self.window_type.inspect_activation(window, profile)
+        return self.window_type.activate(window, name)
+
     def invoke_helper(self, profile, backend, *, lock_error=None, euid=0):
         activate = service_backend.activate
         with (
@@ -116,7 +121,7 @@ class ActivationTests(unittest.TestCase):
                     patch("service_backend.activate") as direct_activation,
                     patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout='{"skipped": {}}')) as launch,
                 ):
-                    self.window_type.activate(window, "Example")
+                    self.activate_window(window, "Example")
 
                 launch.assert_called_once()
                 args = launch.call_args.args[0]
@@ -180,7 +185,7 @@ class ActivationTests(unittest.TestCase):
                     patch("service_backend.prepare_activation") as prepare,
                     patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout='{"skipped": {}}')) as launch,
                 ):
-                    self.window_type.activate(window, "Example")
+                    self.activate_window(window, "Example")
                 window.confirm_profile_password.assert_called_once()
                 self.assertEqual(prepare.call_count, int(approved))
                 self.assertEqual(launch.call_count, int(approved))
@@ -232,7 +237,7 @@ class ActivationTests(unittest.TestCase):
             patch("service_backend.prepare_activation"),
             patch("subprocess.run", return_value=SimpleNamespace(returncode=126, stderr="")),
         ):
-            self.window_type.activate(window, "Example")
+            self.activate_window(window, "Example")
         window.commit_data.assert_not_called()
         self.assertEqual(window.data["last_power_profile"], "Previous")
         self.assertIn("Authorization cancelled", window.message.call_args.args[1])
@@ -246,7 +251,7 @@ class ActivationTests(unittest.TestCase):
             patch("service_backend.prepare_activation", side_effect=InputSafetyError({"keyboard"})),
             patch("subprocess.run") as launch,
         ):
-            self.window_type.activate(window, "Example")
+            self.activate_window(window, "Example")
         launch.assert_not_called()
         window.commit_data.assert_not_called()
         title, details, _ = window.message.call_args.args
@@ -265,7 +270,7 @@ class ActivationTests(unittest.TestCase):
             patch("service_backend.prepare_activation"),
             patch("subprocess.run", return_value=result),
         ):
-            self.window_type.activate(window, "Example")
+            self.activate_window(window, "Example")
 
         window.commit_data.assert_called_once_with({
             "profiles": {"Example": profile},
