@@ -7,6 +7,7 @@ CANDIDATES = {
     "cups-browsed.service": ("Wykrywanie drukarek", "Printer discovery"),
     "bluetooth.service": ("Bluetooth", "Bluetooth"),
     "switcheroo-control.service": ("Przełączanie grafiki", "Graphics switching"),
+    "avahi-daemon.service": ("Wykrywanie urządzeń sieciowych", "Network discovery"),
 }
 
 def run(*args):
