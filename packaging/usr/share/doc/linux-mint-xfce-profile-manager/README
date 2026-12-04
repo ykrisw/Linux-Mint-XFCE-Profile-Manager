@@ -45,3 +45,6 @@ they are saved again. Check Profile shows settings missing from a profile.
 Preview 19 keeps the window responsive while checking or applying profiles.
 A systemd service reaching its requested state during activation is no
 longer reported as a failed change.
+
+Preview 20 opens the window while the service catalogue loads and reuses
+the existing controls when selecting profiles.

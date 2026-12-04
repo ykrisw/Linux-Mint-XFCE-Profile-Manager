@@ -9,7 +9,7 @@ From a clean checkout of the desired commit, build the DEB and run the
 automated tests from the repository root:
 
 ```sh
-./packaging/build-deb.sh /tmp/Linux-Mint-XFCE-Profile-Manager_0.1.0-preview19_all.deb
+./packaging/build-deb.sh /tmp/Linux-Mint-XFCE-Profile-Manager_0.1.0-preview20_all.deb
 python3 -B -m unittest discover -s tests
 ```
 
@@ -66,3 +66,7 @@ state while earlier profile changes are applied. It keeps verification and
 rollback, and still rejects unexpected drift. The GTK app batches catalog
 and active-profile systemd queries and runs subsequent catalog discovery,
 profile checks and activation outside the GTK main thread.
+
+Preview 20 loads the service catalogue after opening the window. Selecting
+a profile reuses the discovered entries and only updates changed controls.
+The periodic scan continues to refresh current system state.

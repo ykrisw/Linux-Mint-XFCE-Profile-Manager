@@ -31,6 +31,8 @@ class Window(Gtk.ApplicationWindow):
         self.draft={}
         self.switch_baseline={}
         self.last_units=None
+        self.service_rows = {}
+        self.rendered_services = {}
         self.catalog_refreshing = False
         self.catalog_refresh_pending = False
         self.closed = False
@@ -78,6 +80,8 @@ class Window(Gtk.ApplicationWindow):
             s.set_property('gtk-theme-name',target); s.set_property('gtk-application-prefer-dark-theme',mode=='dark')
     def build(self):
         self.loading=True; self.baseline=None
+        self.service_rows.clear()
+        self.rendered_services.clear()
         if self.get_child(): self.remove(self.get_child())
         self.apply_theme(); tabs=Gtk.Notebook(); self.add(tabs)
         page=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=10)
@@ -117,7 +121,7 @@ class Window(Gtk.ApplicationWindow):
         password_toggle.set_active(profile_password.KEY in self.data)
         self.password_toggle_handler = password_toggle.connect('toggled', self.set_password_protection)
         prefs.pack_start(password_toggle, False, False, 0)
-        about=Gtk.Label(label='Linux Mint XFCE Profile Manager\n'+self.t('Autor','Author')+': Krzysztof Wojciechowski\nMIT\n0.1.0 preview 19'); tabs.append_page(about,Gtk.Label(label=self.t('O programie','About')))
+        about=Gtk.Label(label='Linux Mint XFCE Profile Manager\n'+self.t('Autor','Author')+': Krzysztof Wojciechowski\nMIT\n0.1.0 preview 20'); tabs.append_page(about,Gtk.Label(label=self.t('O programie','About')))
         self.profiles.set_active(0); self.loading=False; self.load_profile(''); self.show_all(); self.update_dirty(); self.update_active_label()
     def autostart_path(self): return storage.PATH.parent.parent/'autostart/linux-mint-xfce-profile-manager.desktop'
     def set_autostart(self,w):
@@ -223,7 +227,7 @@ class Window(Gtk.ApplicationWindow):
             try: desired=PowerBackend().read('power')
             except Exception: desired=None
         if not desired or not self.power.set_active_id(desired): self.power.set_active(-1)
-        self.baseline=self.snapshot(); self.refresh(); self.loading=False; self.update_dirty()
+        self.baseline=self.snapshot(); self.refresh(probe=False); self.loading=False; self.update_dirty()
     def update_dirty(self,*_):
         if self.loading or self.baseline is None: return
         dirty=self.dirty(); self.name_row.set_visible_child_name('saved' if self.selected else 'new')
@@ -236,12 +240,13 @@ class Window(Gtk.ApplicationWindow):
         msg=mark(self.t('Niezapisane zmiany','Unsaved changes'))
         self.new_edit_status.set_markup(msg if dirty else '')
         self.edit_status.set_markup('<b>'+GLib.markup_escape_text(self.selected)+ (mark(' *') if dirty else '')+'</b> '+(msg if dirty else ''))
+        self.save_button.set_sensitive(self.last_units is not None)
         self.revert_button.set_sensitive(dirty); self.delete_button.set_sensitive(bool(self.selected)); self.activate_button.set_sensitive(not dirty and self.can_activate(self.selected))
     def revert_profile(self,*_):
         if self.baseline is None: return
         self.loading=True; name,power,draft=self.baseline; self.name.set_text(name)
         if not self.power.set_active_id(power or ''): self.power.set_active(-1)
-        self.draft=dict(draft); self.switch_baseline={}; self.refresh(); self.loading=False; self.update_dirty()
+        self.draft=dict(draft); self.switch_baseline={}; self.refresh(probe=False); self.loading=False; self.update_dirty()
     def confirm_changes(self):
         if not self.dirty(): return True
         d=Gtk.MessageDialog(transient_for=self,modal=True,message_type=Gtk.MessageType.QUESTION,buttons=Gtk.ButtonsType.NONE,text=self.t('Zapisać zmiany w profilu?','Save profile changes?'))
@@ -256,38 +261,45 @@ class Window(Gtk.ApplicationWindow):
         if unit not in original and value==self.switch_baseline.get(unit): self.draft.pop(unit,None)
         else: self.draft[unit]=value
         self.update_dirty()
-    def refresh(self, *_, automatic=False):
-        if self.last_units is None:
-            try:
-                self.paint_services(service_backend.available_services())
-            except Exception as exc:
-                self.status.set_text(self.t('Błąd odczytu: ', 'Discovery error: ') + str(exc))
-            return
-        if not automatic:
+    def refresh(self, *_, automatic=False, probe=True):
+        if not automatic and self.last_units is not None:
             self.paint_services(self.last_units)
+            if not probe:
+                return
         if self.catalog_refreshing:
-            self.catalog_refresh_pending |= not automatic
+            self.catalog_refresh_pending |= not automatic and probe
             return
         self.catalog_refreshing = True
+        if self.last_units is None:
+            self.status.set_text(self.t('Odczytywanie usług…', 'Discovering services…'))
 
         def scan():
             try:
                 units = service_backend.available_services()
-            except Exception:
+                error = None
+            except Exception as exc:
                 units = None
-            GLib.idle_add(self.finish_refresh, units)
+                error = str(exc)
+            GLib.idle_add(self.finish_refresh, units, error)
 
         Thread(target=scan, daemon=True).start()
 
-    def finish_refresh(self, units):
+    def finish_refresh(self, units, error):
         self.catalog_refreshing = False
         if self.closed:
             return False
         if self.catalog_refresh_pending:
             self.catalog_refresh_pending = False
             self.refresh(automatic=True)
-        elif units is not None and units != self.last_units:
-            self.paint_services(units)
+        elif units is not None:
+            first = self.last_units is None
+            if first or units != self.last_units:
+                self.paint_services(units)
+                self.update_dirty()
+            if first and self.status.get_text() == self.t('Odczytywanie usług…', 'Discovering services…'):
+                self.status.set_text('')
+        elif self.last_units is None:
+            self.status.set_text(self.t('Błąd odczytu: ', 'Discovery error: ') + error)
         return False
 
     def paint_services(self, units):
@@ -296,30 +308,65 @@ class Window(Gtk.ApplicationWindow):
             unit: state == 'active' for unit, state in units.items()
             if unit in service_backend.PILOT and state in ('active', 'inactive')
         }
-        for child in self.services.get_children(): self.services.remove(child)
-        for unit,state in units.items():
-            row=Gtk.Box(spacing=10); label=Gtk.Label(label=discovery.CANDIDATES[unit][self.lang=='en'],xalign=0); row.pack_start(label,True,True,0)
-            status=Gtk.Label(); color='#27843d' if state=='active' else '#c33a3a' if state=='inactive' else '#777777'
-            text={'active':self.t('Aktywna','Active'),'inactive':self.t('Nieaktywna','Inactive'),'not-installed':self.t('Brak instalacji','Not installed'),'masked':self.t('Zablokowana','Masked'),'unsupported':self.t('Niedostępne','Unavailable'),'unknown':self.t('Nieznany','Unknown')}.get(state,state)
-            label.set_tooltip_text(unit+' — '+discovery.CANDIDATES[unit][self.lang=='en'])
-            if unit == USB:
-                text = {
-                    'active': self.t('Dozwolone', 'Allowed'),
-                    'inactive': self.t('Zablokowane', 'Blocked'),
-                }.get(state, text)
-            if unit not in service_backend.PILOT and state in ('active','inactive'): text += self.t(' · odczyt',' · read-only')
-            status.set_markup('<span foreground="'+color+'">'+GLib.markup_escape_text(text)+'</span>'); row.pack_start(status,False,False,0)
-            switch=Gtk.Switch()
-            switch.set_active(self.draft.get(unit,state=='active')); switch.set_sensitive(state in ('active','inactive') and unit in service_backend.PILOT)
-            if state in ('not-installed','masked','unknown'): switch.set_tooltip_text(self.t('Usługa niedostępna','Service unavailable'))
-            elif unit not in service_backend.PILOT: switch.set_tooltip_text(self.t('Tylko odczyt — niezweryfikowana usługa','Read-only — service not validated'))
-            elif unit in self.switch_baseline and unit not in self.draft:
-                switch.set_tooltip_text(self.t(
+        for unit in self.service_rows.keys() - units.keys():
+            row, *_ = self.service_rows.pop(unit)
+            row.destroy()
+            self.rendered_services.pop(unit)
+        for index, (unit, state) in enumerate(units.items()):
+            if unit not in self.service_rows:
+                row = Gtk.Box(spacing=10)
+                name = discovery.CANDIDATES[unit][self.lang == 'en']
+                label = Gtk.Label(label=name, xalign=0)
+                label.set_tooltip_text(unit + ' — ' + name)
+                row.pack_start(label, True, True, 0)
+                status = Gtk.Label()
+                row.pack_start(status, False, False, 0)
+                switch = Gtk.Switch()
+                handler = switch.connect('notify::active', self.switch_changed, unit)
+                row.pack_start(switch, False, False, 0)
+                self.services.pack_start(row, False, False, 0)
+                self.services.reorder_child(row, index)
+                self.service_rows[unit] = row, status, switch, handler
+                row.show_all()
+            _, status, switch, handler = self.service_rows[unit]
+            value = self.draft.get(unit, state == 'active')
+            explicitly_set = unit in self.draft
+            display = (state, value, explicitly_set)
+            if self.rendered_services.get(unit) == display and switch.get_active() == value:
+                continue
+            self.rendered_services[unit] = display
+            color = {'active': '#27843d', 'inactive': '#c33a3a'}.get(state, '#777777')
+            text = {
+                'active': self.t('Aktywna', 'Active'),
+                'inactive': self.t('Nieaktywna', 'Inactive'),
+                'not-installed': self.t('Brak instalacji', 'Not installed'),
+                'masked': self.t('Zablokowana', 'Masked'),
+                'unsupported': self.t('Niedostępne', 'Unavailable'),
+                'unknown': self.t('Nieznany', 'Unknown'),
+            }.get(state, state)
+            if unit == USB and state in ('active', 'inactive'):
+                text = self.t('Dozwolone', 'Allowed') if state == 'active' else self.t('Zablokowane', 'Blocked')
+            if unit not in service_backend.PILOT and state in ('active', 'inactive'):
+                text += self.t(' · odczyt', ' · read-only')
+            status.set_markup('<span foreground="' + color + '">' + GLib.markup_escape_text(text) + '</span>')
+            switch.handler_block(handler)
+            try:
+                switch.set_active(value)
+            finally:
+                switch.handler_unblock(handler)
+            switch.set_sensitive(unit in self.switch_baseline)
+            tooltip = None
+            if state in ('not-installed', 'masked', 'unknown'):
+                tooltip = self.t('Usługa niedostępna', 'Service unavailable')
+            elif unit not in service_backend.PILOT:
+                tooltip = self.t('Tylko odczyt — niezweryfikowana usługa', 'Read-only — service not validated')
+            elif unit in self.switch_baseline and not explicitly_set:
+                tooltip = self.t(
                     'Ustawienie nie jest jeszcze zapisane w profilu. Zapisz profil, aby je uwzględnić.',
                     'This setting is not yet saved in the profile. Save the profile to include it.',
-                ))
-            switch.connect('notify::active',self.switch_changed,unit); row.pack_start(switch,False,False,0); self.services.pack_start(row,False,False,0)
-        self.services.show_all()
+                )
+            switch.set_tooltip_text(tooltip)
+
     def auto_refresh(self):
         if self.get_visible():
             self.refresh(automatic=True)
@@ -592,6 +639,8 @@ class Window(Gtk.ApplicationWindow):
             new.pop('last_skipped_services',None)
         if self.commit_data(new): self.build(); self.update_tray()
     def save_profile(self,*_):
+        if self.last_units is None:
+            return False
         name=self.name.get_text().strip(); power=self.power.get_active_id()
         if not power or not name or (name in self.data['profiles'] and name!=self.selected): self.status.set_text(self.t('Podaj unikalną nazwę i wybierz energię.','Enter a unique name and select power.')); return False
         new = copy.deepcopy(self.data)
